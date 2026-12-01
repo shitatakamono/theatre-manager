@@ -1,4 +1,4 @@
-import { rejects, strictEqual } from "node:assert/strict";
+import { deepStrictEqual, rejects, strictEqual } from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { deleteApp, getApps } from "firebase-admin/app";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
@@ -50,6 +50,36 @@ after(async () => {
 });
 
 describe("LINE project link repair and delivery", () => {
+  it("returns only the statuses of active linked people to the owner", async () => {
+    await Promise.all([
+      projectRef().collection("people").doc("person-no-line").set({ active: true, linkedUserUid: "no-line-uid" }),
+      projectRef().collection("people").doc("person-inactive").set({ active: false, linkedUserUid: viewerUid }),
+      projectRef().collection("people").doc("person-no-account").set({ active: true }),
+      db.collection("userIntegrations").doc(viewerUid).collection("providers").doc("line")
+        .update({ email: "private@example.test" }),
+    ]);
+    const { createLineLinkEventHandlers } = await import("../lib/server/line-link-event-handler.ts");
+    const context = { params: Promise.resolve({ projectId }) };
+    const handlers = createLineLinkEventHandlers({
+      verifyIdToken: async (token) => ({ uid: token }),
+      list: (input) => service.listLineLinkEvents({ ...input, db }),
+      repair: service.repairProjectPersonLineLink,
+    });
+    const get = (uid) => handlers.GET(new Request("https://app.test", {
+      headers: { Authorization: `Bearer ${uid}` },
+    }), context);
+
+    const response = await get(ownerUid);
+    strictEqual(response.status, 200);
+    deepStrictEqual(await response.json(), {
+      events: [],
+      lineStatuses: { "person-a": "linked", "person-no-line": "not_linked" },
+    });
+    strictEqual((await get(viewerUid)).status, 403);
+    await projectRef().collection("members").doc(viewerUid).update({ role: "editor" });
+    strictEqual((await get(viewerUid)).status, 403);
+  });
+
   it("records the first settings link and later relinks without normal-login events", async () => {
     await service.recordRelinkEvents({ uid: viewerUid, lineDisplayName: "LINE参加者", sourceId: "state-a", db });
     await service.recordRelinkEvents({ uid: viewerUid, lineDisplayName: "LINE参加者", sourceId: "state-b", db });

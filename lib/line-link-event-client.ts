@@ -1,4 +1,5 @@
 import { auth } from "./firebase";
+import type { PersonLineStatus } from "./line-link-events";
 
 export type LineLinkHistoryItem = {
   id: string;
@@ -20,11 +21,14 @@ async function read<T>(response: Response): Promise<T> {
   return body;
 }
 
-export async function listLineLinkHistory(projectId: string): Promise<LineLinkHistoryItem[]> {
+export async function getLineLinkOverview(projectId: string): Promise<{
+  events: LineLinkHistoryItem[];
+  lineStatuses: Record<string, PersonLineStatus>;
+}> {
   const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/line-link-events`, {
     headers: await authorizationHeader(), cache: "no-store",
   });
-  return (await read<{ events: LineLinkHistoryItem[] }>(response)).events;
+  return read(response);
 }
 
 export async function repairLinePersonLink(projectId: string, personId: string): Promise<void> {

@@ -41,11 +41,12 @@ import {
   type ProjectInviteLinkSummary,
 } from "@/lib/project-invite-links";
 import {
-  listLineLinkHistory,
+  getLineLinkOverview,
   repairLinePersonLink,
   type LineLinkHistoryItem,
 } from "@/lib/line-link-event-client";
-import { lineLinkEventLabel } from "@/lib/line-link-events";
+import { lineLinkEventLabel, type PersonLineStatus } from "@/lib/line-link-events";
+import { SYSTEM_ROLE_LABELS } from "@/lib/management-view";
 import { useProjectAccess } from "../ProjectAccess";
 import styles from "./people.module.css";
 
@@ -87,6 +88,11 @@ export function PeopleManagementClient({
   const [showInactive, setShowInactive] = useState(false);
   const [sortOrder, setSortOrder] = useState<PeopleManagementListSort>("cast_first");
   const [lineLinkEvents, setLineLinkEvents] = useState<LineLinkHistoryItem[]>([]);
+  const [lineStatusResult, setLineStatusResult] = useState<{
+    projectId: string;
+    people: ProjectPerson[];
+    statuses: Record<string, PersonLineStatus>;
+  } | null>(null);
   const [lineHistoryError, setLineHistoryError] = useState("");
   const [repairingPersonId, setRepairingPersonId] = useState("");
   const memberByUid = useMemo(() => new Map(members.map((member) => [member.uid, member])), [members]);
@@ -150,11 +156,20 @@ export function PeopleManagementClient({
   useEffect(() => {
     if (!canManageMembers) return;
     let active = true;
-    void listLineLinkHistory(project.id)
-      .then((items) => { if (active) setLineLinkEvents(items); })
-      .catch(() => { if (active) setLineHistoryError("LINE連携履歴を読み込めませんでした"); });
+    void getLineLinkOverview(project.id)
+      .then(({ events, lineStatuses }) => {
+        if (!active) return;
+        setLineLinkEvents(events);
+        setLineHistoryError("");
+        setLineStatusResult({ projectId: project.id, people, statuses: lineStatuses ?? {} });
+      })
+      .catch(() => {
+        if (!active) return;
+        setLineHistoryError("LINE連携履歴を読み込めませんでした");
+        setLineStatusResult({ projectId: project.id, people, statuses: {} });
+      });
     return () => { active = false; };
-  }, [canManageMembers, project.id]);
+  }, [canManageMembers, people, project.id]);
 
   function openCreate() {
     if (!canEdit) return;
@@ -248,7 +263,7 @@ export function PeopleManagementClient({
     try {
       await repairLinePersonLink(project.id, person.id);
       setPeople(await getProjectPeopleWithFallback(project.id));
-      setLineLinkEvents(await listLineLinkHistory(project.id));
+      setLineLinkEvents((await getLineLinkOverview(project.id)).events);
       try {
         const result = await createProjectInviteLink(project.id, person.id);
         setInviteLinks((current) => [result.invite, ...current]);
@@ -461,6 +476,15 @@ export function PeopleManagementClient({
             const member = person.linkedUserUid ? memberByUid.get(person.linkedUserUid) : undefined;
             const pendingReservation = pendingReservationByPersonId.get(person.id);
             const inviteState = getPersonInviteState({ personId: person.id, linkedUserUid: person.linkedUserUid, invites: inviteLinks });
+            const showLineStatus = canManageMembers && person.active && inviteState === "using";
+            const lineStatusLoading = lineStatusResult?.projectId !== project.id || lineStatusResult.people !== people;
+            const lineStatus = lineStatusLoading ? undefined : lineStatusResult.statuses[person.id];
+            const lineStatusLabel = lineStatusLoading ? "確認中…"
+              : lineStatus === "linked" ? "LINE連携済み"
+                : lineStatus === "not_linked" ? "LINE未連携" : "LINE連携状態を確認できません";
+            const accountLabel = member
+              ? `：${memberLabel(member)}${showLineStatus ? `（${SYSTEM_ROLE_LABELS[member.role]}）` : ""}`
+              : "";
             const pendingInvite = inviteLinks.find((invite) => invite.personId === person.id && invite.status === "pending");
             return <tr key={person.id}>
               <td data-label="本名（管理用）"><strong>{person.displayName}</strong>{!person.active && <span className={styles.inactiveBadge}>終了済み</span>}</td>
@@ -468,9 +492,10 @@ export function PeopleManagementClient({
               <td data-label="参加する稽古">{formatRehearsalParticipationTypes(person.rehearsalParticipationTypes)}</td>
               <td data-label="利用状態"><div className={styles.inviteStatusCell}>
                 <span data-state={inviteState}>{inviteState === "using"
-                  ? `SeisakuBoard利用中${member ? `：${memberLabel(member)}` : ""}`
+                  ? `SeisakuBoard利用中${accountLabel}${showLineStatus ? `・${lineStatusLabel}` : ""}`
                   : !canManageMembers ? "未連携"
                     : inviteState === "invited" ? "招待済み" : inviteLinksLoading ? "確認中…" : "未招待"}</span>
+                {showLineStatus && lineStatus === "not_linked" && <small>本人に「個人設定 → LINE連携」を案内してください</small>}
                 {!person.linkedUserUid && canEdit && pendingReservation && <small>{pendingReservation.conflictPersonName ? "Googleアカウント登録待ち（競合）" : "Googleアカウント登録待ち"}</small>}
                 {canManageMembers && person.active && inviteState === "not_invited" && !inviteLinksLoading && <button type="button" disabled={Boolean(inviteBusyPersonId)} onClick={() => void issuePersonInvite(person)}>{inviteBusyPersonId === person.id ? "作成中…" : "招待する"}</button>}
                 {canManageMembers && inviteState === "invited" && pendingInvite && <div className={styles.inviteRowActions}>

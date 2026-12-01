@@ -4,11 +4,12 @@ import { describe, it } from "node:test";
 
 import { buildLineLinkNotificationMessage, lineLinkEventLabel } from "../lib/line-link-events.ts";
 import { createLineLinkEventHandlers } from "../lib/server/line-link-event-handler.ts";
+import { LineProjectLinkError, readPersonLineStatus } from "../lib/server/line-link-events.ts";
 
 function dependencies(overrides = {}) {
   return {
     verifyIdToken: async () => ({ uid: "owner-a" }),
-    list: async () => [],
+    list: async () => ({ events: [], lineStatuses: {} }),
     repair: async () => ({}),
     ...overrides,
   };
@@ -36,14 +37,41 @@ describe("LINE link event helpers", () => {
   it("requires authentication and passes only verified uid to history", async () => {
     const calls = [];
     const handlers = createLineLinkEventHandlers(dependencies({
-      list: async (input) => { calls.push(input); return [{ id: "event-a" }]; },
+      list: async (input) => {
+        calls.push(input);
+        return { events: [{ id: "event-a" }], lineStatuses: { "person-a": "linked" } };
+      },
     }));
     strictEqual((await handlers.GET(new Request("https://app.test"), context)).status, 401);
     const response = await handlers.GET(new Request("https://app.test", {
       headers: { Authorization: "Bearer token-a" },
     }), context);
     strictEqual(response.status, 200);
+    deepStrictEqual(await response.json(), {
+      events: [{ id: "event-a" }],
+      lineStatuses: { "person-a": "linked" },
+    });
     deepStrictEqual(calls, [{ uid: "owner-a", projectId: "project-a" }]);
+  });
+
+  it("requires both LINE fields and distinguishes a missing document from a failed read", async () => {
+    strictEqual(await readPersonLineStatus(async () => ({ provider: "line", status: "linked" })), "linked");
+    strictEqual(await readPersonLineStatus(async () => ({ provider: "line", status: "unlinked" })), "not_linked");
+    strictEqual(await readPersonLineStatus(async () => ({ provider: "google", status: "linked" })), "not_linked");
+    strictEqual(await readPersonLineStatus(async () => undefined), "not_linked");
+    strictEqual(await readPersonLineStatus(async () => { throw new Error("unavailable"); }), "unknown");
+  });
+
+  it("returns 403 when the service rejects a non-owner", async () => {
+    const handlers = createLineLinkEventHandlers(dependencies({
+      verifyIdToken: async () => ({ uid: "editor-a" }),
+      list: async () => { throw new LineProjectLinkError("forbidden", 403); },
+    }));
+    const response = await handlers.GET(new Request("https://app.test", {
+      headers: { Authorization: "Bearer token-a" },
+    }), context);
+    strictEqual(response.status, 403);
+    strictEqual((await response.json()).code, "forbidden");
   });
 
   it("ignores client uid and repairs only the requested person as the verified owner", async () => {

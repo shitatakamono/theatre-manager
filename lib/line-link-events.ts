@@ -1,4 +1,5 @@
 export type LineLinkEventType = "linked" | "relinked" | "project_link_removed";
+export type PersonLineStatus = "linked" | "not_linked" | "unknown";
 
 export function buildLineLinkNotificationMessage(input: {
   projectName: string;

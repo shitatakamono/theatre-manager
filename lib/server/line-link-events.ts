@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { FieldValue, Timestamp, type Firestore, type Transaction } from "firebase-admin/firestore";
 
-import { buildLineLinkNotificationMessage, type LineLinkEventType } from "../line-link-events.ts";
+import { buildLineLinkNotificationMessage, type LineLinkEventType, type PersonLineStatus } from "../line-link-events.ts";
 import { getLineUserLinkId, requireFirebaseUid } from "../line-account-link.ts";
 import { classifyLineReminderFailure, LINE_REHEARSAL_REMINDER_MAX_ATTEMPTS } from "../line-rehearsal-reminder.ts";
 import { adminDb } from "./firebase-admin.ts";
@@ -275,16 +275,61 @@ async function requireOwner(db: Firestore, projectId: string, uid: string) {
   if (!member.exists || member.data()?.role !== "owner") throw new LineProjectLinkError("forbidden", 403);
 }
 
+export type LineLinkOverview = {
+  events: LineLinkHistoryItem[];
+  lineStatuses: Record<string, PersonLineStatus>;
+};
+
+export async function readPersonLineStatus(
+  read: () => Promise<{ provider?: unknown; status?: unknown } | undefined>
+): Promise<PersonLineStatus> {
+  try {
+    const link = await read();
+    return link?.provider === "line" && link.status === "linked" ? "linked" : "not_linked";
+  } catch {
+    return "unknown";
+  }
+}
+
+async function listPersonLineStatuses(
+  db: Firestore,
+  projectRef: FirebaseFirestore.DocumentReference
+): Promise<LineLinkOverview["lineStatuses"]> {
+  const people = await projectRef.collection("people").where("active", "==", true)
+    .select("linkedUserUid").get();
+  const reads = new Map<string, Promise<PersonLineStatus>>();
+  const entries = people.docs.flatMap((person) => {
+    const value = person.data().linkedUserUid;
+    const uid = typeof value === "string" ? value.trim() : "";
+    if (!uid) return [];
+    let status = reads.get(uid);
+    if (!status) {
+      status = readPersonLineStatus(async () => {
+        const ref = db.collection("userIntegrations").doc(requireFirebaseUid(uid))
+          .collection("providers").doc("line");
+        const [integration] = await db.getAll(ref, { fieldMask: ["provider", "status"] });
+        return integration.data() as { provider?: unknown; status?: unknown } | undefined;
+      });
+      reads.set(uid, status);
+    }
+    return [status.then((value) => [person.id, value] as const)];
+  });
+  return Object.fromEntries(await Promise.all(entries));
+}
+
 export async function listLineLinkEvents(input: {
   uid: string;
   projectId: string;
   db?: Firestore;
-}): Promise<LineLinkHistoryItem[]> {
+}): Promise<LineLinkOverview> {
   const db = input.db ?? adminDb;
   await requireOwner(db, input.projectId, requireFirebaseUid(input.uid));
-  const snapshot = await db.collection("projects").doc(input.projectId).collection(EVENTS)
-    .orderBy("occurredAt", "desc").limit(100).get();
-  return snapshot.docs.map((document) => {
+  const projectRef = db.collection("projects").doc(input.projectId);
+  const [snapshot, lineStatuses] = await Promise.all([
+    projectRef.collection(EVENTS).orderBy("occurredAt", "desc").limit(100).get(),
+    listPersonLineStatuses(db, projectRef).catch(() => ({})),
+  ]);
+  const events = snapshot.docs.map((document) => {
     const data = document.data();
     return {
       id: document.id,
@@ -295,6 +340,7 @@ export async function listLineLinkEvents(input: {
       occurredAt: data.occurredAt instanceof Timestamp ? data.occurredAt.toDate().toISOString() : "",
     };
   });
+  return { events, lineStatuses };
 }
 
 export async function repairProjectPersonLineLink(input: {

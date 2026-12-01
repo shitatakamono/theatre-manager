@@ -1,4 +1,4 @@
-import { LineProjectLinkError } from "./line-link-events.ts";
+import { LineProjectLinkError, type LineLinkOverview } from "./line-link-events.ts";
 
 type Context = { params: Promise<{ projectId: string }> };
 
@@ -16,7 +16,7 @@ function identifier(value: unknown): string | null {
 
 export function createLineLinkEventHandlers(dependencies: {
   verifyIdToken: (token: string) => Promise<{ uid: string }>;
-  list: (input: { uid: string; projectId: string }) => Promise<unknown>;
+  list: (input: { uid: string; projectId: string }) => Promise<LineLinkOverview>;
   repair: (input: { ownerUid: string; projectId: string; personId: string }) => Promise<unknown>;
 }) {
   async function authenticate(request: Request, context: Context) {
@@ -54,7 +54,8 @@ export function createLineLinkEventHandlers(dependencies: {
       const auth = await authenticate(request, context);
       if (auth instanceof Response) return auth;
       try {
-        return json({ events: await dependencies.list(auth) }, 200);
+        const { events, lineStatuses } = await dependencies.list(auth);
+        return json({ events, lineStatuses }, 200);
       } catch (error) { return failure(error); }
     },
     POST: async (request: Request, context: Context) => {
