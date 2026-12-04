@@ -6,6 +6,7 @@ import { use, useEffect, useMemo, useState, type FormEvent } from "react";
 import { useAuth } from "@/app/AuthProvider";
 import type { ProjectMember } from "@/lib/auth";
 import { addTask, deleteTask, getCategories, getProjectMembers, getProjectPerformanceData, getTasks, toggleTask, toCategoryMap, updateTask, type ProjectPerformanceRecord, type Task } from "@/lib/firestore";
+import { getMemberDisplayName } from "@/lib/member-invites";
 import { buildProductionTaskViews, canToggleProductionTask, type ProductionTaskView } from "@/lib/production-task-view";
 import { buildTaskCreateInput, filterAndSortTasks, formatTaskDueDate, getTaskAssignee, getTaskDeadlineWarning, getTaskDueDate, getTaskProgressStatus, getTokyoDateString, TASK_PRIORITY_LABELS, TASK_SECTION_FILTER_OPTIONS, TASK_SORT_OPTIONS, TASK_STATUS_LABELS, TASK_WARNING_LABELS, type TaskCreateInput, type TaskListFilter, type TaskSectionFilter, type TaskSortOption } from "@/lib/task-view";
 import { TASK_RELATED_VIEW_DEFINITIONS, type TaskRelatedView } from "@/lib/task-related-views";
@@ -42,7 +43,7 @@ export default function TasksPage({ params }: TasksPageProps) {
   const { projectId } = use(params);
   const router = useRouter();
   const { profile } = useAuth();
-  const { canEdit, actor } = useProjectAccess();
+  const { canEdit, canReadMemberDirectory, actor } = useProjectAccess();
   const [project, setProject] = useState<ProjectPerformanceRecord | null>(null);
   const [customTasks, setCustomTasks] = useState<Task[]>([]);
   const [flyers, setFlyers] = useState<Flyer[]>([]);
@@ -63,13 +64,19 @@ export default function TasksPage({ params }: TasksPageProps) {
 
   useEffect(() => {
     let active = true;
-    void Promise.all([getProjectPerformanceData(projectId), getTasks(projectId), getCategories(), getProjectMembers(projectId), getProjectFlyers(projectId).catch(() => [])]).then(([projectRecord, items, categories, projectMembers, flyerRecords]) => {
+    void Promise.all([
+      getProjectPerformanceData(projectId),
+      getTasks(projectId),
+      getCategories(),
+      canReadMemberDirectory ? getProjectMembers(projectId) : [],
+      getProjectFlyers(projectId).catch(() => []),
+    ]).then(([projectRecord, items, categories, projectMembers, flyerRecords]) => {
       if (active) { setProject(projectRecord); setCustomTasks(items); setCategoryMap(toCategoryMap(categories)); setMembers(projectMembers); setFlyers(flyerRecords); }
     })
       .catch(() => { if (active) setError("タスクを取得できませんでした。"); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [projectId]);
+  }, [canReadMemberDirectory, projectId]);
 
   const tasks = useMemo(() => project ? buildProductionTaskViews(project, customTasks, flyers) : [], [customTasks, flyers, project]);
   const filtered = useMemo(
@@ -159,7 +166,11 @@ export default function TasksPage({ params }: TasksPageProps) {
       <label><span>優先度</span><select value={taskInput.priority} onChange={(event) => setTaskInput((current) => ({ ...current, priority: event.target.value as TaskCreateInput["priority"] }))}>{Object.entries(TASK_PRIORITY_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
       <label><span>区分</span><input list="task-category-options" placeholder="例：制作" value={taskInput.category_parent} onChange={(event) => setTaskInput((current) => ({ ...current, category_parent: event.target.value, category_child: "" }))} /><datalist id="task-category-options">{Object.keys(categoryMap).map((category) => <option key={category} value={category} />)}</datalist></label>
       <label><span>詳細カテゴリ</span><select disabled={!taskInput.category_parent} value={taskInput.category_child} onChange={(event) => setTaskInput((current) => ({ ...current, category_child: event.target.value }))}><option value="">未設定</option>{(categoryMap[taskInput.category_parent] ?? []).map((category) => <option key={category} value={category}>{category}</option>)}</select></label>
-      <label><span>担当者</span><select value={taskInput.assigneeUid} onChange={(event) => { const member = members.find(({ uid }) => uid === event.target.value); setTaskInput((current) => ({ ...current, assigneeUid: event.target.value, assigneeName: member?.displayName ?? member?.email ?? "" })); }}><option value="">未設定</option>{members.map((member) => <option key={member.uid} value={member.uid}>{member.displayName || member.email || "名前未設定"}</option>)}</select></label>
+      <label><span>担当者</span><select value={taskInput.assigneeUid} onChange={(event) => {
+        const assigneeUid = event.target.value;
+        const member = members.find(({ uid }) => uid === assigneeUid);
+        setTaskInput((current) => ({ ...current, assigneeUid, assigneeName: member ? getMemberDisplayName(member) : "" }));
+      }}><option value="">未設定</option>{members.map((member) => <option key={member.uid} value={member.uid}>{getMemberDisplayName(member)}</option>)}</select></label>
       <label><span>時期</span><select value={taskInput.stage} onChange={(event) => setTaskInput((current) => ({ ...current, stage: event.target.value }))}><option value="">未設定</option><option value="前期">前期</option><option value="中期">中期</option><option value="後期">後期</option><option value="当日">当日</option></select></label>
       <label><span>関連画面</span><select value={taskInput.relatedView} onChange={(event) => setTaskInput((current) => ({ ...current, relatedView: event.target.value as TaskRelatedView | "" }))}><option value="">なし</option>{TASK_RELATED_VIEW_DEFINITIONS.map((definition) => <option key={definition.id} value={definition.id}>{definition.label}</option>)}</select></label>
       <label className={styles.taskNote}><span>メモ</span><textarea rows={3} value={taskInput.note} onChange={(event) => setTaskInput((current) => ({ ...current, note: event.target.value }))} /></label>

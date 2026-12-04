@@ -12,6 +12,7 @@ type ProjectAccessValue = {
   legacyAccess: boolean;
   canView: boolean;
   canEdit: boolean;
+  canReadMemberDirectory: boolean;
   canManageMembers: boolean;
   canDelete: boolean;
   actor: ActivityActor;
@@ -54,6 +55,7 @@ export function ProjectAccessBoundary({ projectId, children }: { projectId: stri
     legacyAccess,
     canView: canViewProject(role),
     canEdit: canEditProject(role),
+    canReadMemberDirectory: canEditProject(role) && !legacyAccess,
     canManageMembers: canManageMembers(role),
     canDelete: canDeleteProject(role),
     actor: {

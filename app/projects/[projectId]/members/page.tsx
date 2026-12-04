@@ -5,7 +5,7 @@ import { use, useEffect, useState } from "react";
 import { useAuth } from "@/app/AuthProvider";
 import type { ProjectMember, ProjectRole } from "@/lib/auth";
 import {
-  getProjectMembers, removeProjectMember, updateProjectMemberRole,
+  getProjectMember, getProjectMembers, removeProjectMember, updateProjectMemberRole,
 } from "@/lib/firestore";
 import { useProjectAccess } from "../ProjectAccess";
 import { getSystemUserStatus, SYSTEM_ROLE_LABELS } from "@/lib/management-view";
@@ -16,7 +16,8 @@ const roleLabels = SYSTEM_ROLE_LABELS;
 export default function MembersPage({ params }: { params: Promise<{ projectId: string }> }) {
   const { projectId } = use(params);
   const { profile } = useAuth();
-  const { canManageMembers, legacyAccess } = useProjectAccess();
+  const { canManageMembers, canReadMemberDirectory, legacyAccess } = useProjectAccess();
+  const uid = profile?.uid;
   const [members, setMembers] = useState<ProjectMember[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -24,13 +25,21 @@ export default function MembersPage({ params }: { params: Promise<{ projectId: s
 
   useEffect(() => {
     let active = true;
-    void getProjectMembers(projectId).then((memberItems) => {
+    async function loadMembers(): Promise<ProjectMember[]> {
+      if (canReadMemberDirectory) return getProjectMembers(projectId);
+      if (!uid || legacyAccess) return [];
+      const ownMember = await getProjectMember(projectId, uid);
+      return ownMember ? [ownMember] : [];
+    }
+    void loadMembers().then((memberItems) => {
       if (!active) return;
       setMembers(memberItems);
     }).catch(() => { if (active) setError("システム利用者を読み込めませんでした"); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [canManageMembers, projectId]);
+  }, [canReadMemberDirectory, legacyAccess, projectId, uid]);
+
+  const visibleMembers = canReadMemberDirectory ? members : members.filter((member) => member.uid === uid);
 
   async function changeRole(member: ProjectMember, role: ProjectRole) {
     if (!canManageMembers || member.uid === profile?.uid) return;
@@ -54,14 +63,16 @@ export default function MembersPage({ params }: { params: Promise<{ projectId: s
   return <main className={styles.page}>
     <header className={styles.header}>
       <div><Link href={`/projects/${projectId}`}>← 公演トップ</Link><p>SYSTEM USERS</p><h1>システム利用者</h1><span>この公演でSeisakuBoardを利用できるアカウントと権限を確認します。</span></div>
-      <strong>{members.length}名</strong>
+      <strong>{visibleMembers.length}名</strong>
     </header>
     {legacyAccess && <p className={styles.notice}>この公演は移行前データです。Owner bootstrap後に利用者管理を利用できます。</p>}
-    {!canManageMembers && !legacyAccess && <p className={styles.notice}>利用者一覧は閲覧のみです。Role変更・削除・招待管理はOwnerのみ可能です。</p>}
+    {!canManageMembers && !legacyAccess && <p className={styles.notice}>{canReadMemberDirectory
+      ? "利用者一覧は閲覧のみです。Role変更・削除・招待管理はOwnerのみ可能です。"
+      : "この公演での自分のアカウントと権限を確認できます。"}</p>}
     {error && <p className={`${styles.notice} ${styles.error}`} role="alert">{error}</p>}
     {message && <p className={`${styles.notice} ${styles.success}`} role="status">{message}</p>}
 
-    {loading ? <p className={styles.state}>読み込み中…</p> : <section className={styles.section}><div className={styles.sectionHeading}><h2>利用中のアカウント</h2><span>キャスト・スタッフ・出欠対象者とは別に管理されます。</span></div><ul className={styles.userList}>{members.map((member) => {
+    {loading ? <p className={styles.state}>読み込み中…</p> : <section className={styles.section}><div className={styles.sectionHeading}><h2>利用中のアカウント</h2><span>キャスト・スタッフ・出欠対象者とは別に管理されます。</span></div><ul className={styles.userList}>{visibleMembers.map((member) => {
       const primary = member.displayName || member.email || member.uid;
       const secondary = member.displayName ? (member.email || member.uid) : member.email ? member.uid : "";
       return <li className={styles.userRow} key={member.uid}>

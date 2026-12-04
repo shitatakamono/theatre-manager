@@ -420,6 +420,57 @@ describe("viewer role", () => {
   });
 });
 
+describe("project member privacy", () => {
+  const members = (db, id = projectId) => collection(db, "projects", id, "members");
+
+  it("lets a viewer get only their own member document and keeps shared project data readable", async () => {
+    const db = firestoreFor(viewerUid);
+    const own = await assertSucceeds(getDoc(memberRef(db, viewerUid)));
+    strictEqual(own.data()?.email, `${viewerUid}@example.test`);
+    await assertFails(getDoc(memberRef(db, ownerUid)));
+    await assertFails(getDoc(memberRef(db, editorUid)));
+    await assertFails(getDocs(members(db)));
+    await assertFails(getDocs(query(members(db), where("uid", "==", viewerUid))));
+    for (const collectionName of ["people", "participants", "rehearsals", "attendanceRecords", "tasks"]) {
+      await assertSucceeds(getDocs(collection(db, "projects", projectId, collectionName)));
+    }
+  });
+
+  it("allows the target project's owner and editor to get and list members", async () => {
+    for (const uid of [ownerUid, editorUid]) {
+      const db = firestoreFor(uid);
+      const viewer = await assertSucceeds(getDoc(memberRef(db, viewerUid)));
+      strictEqual(viewer.data()?.email, `${viewerUid}@example.test`);
+      strictEqual((await assertSucceeds(getDocs(members(db)))).size, 3);
+    }
+  });
+
+  it("denies member reads to unauthenticated users and users without target-project membership", async () => {
+    for (const uid of [undefined, outsiderUid]) {
+      const db = firestoreFor(uid);
+      await assertFails(getDoc(memberRef(db, ownerUid)));
+      await assertFails(getDocs(members(db)));
+    }
+  });
+
+  it("does not carry owner permission from another project into the target project", async () => {
+    const otherProjectId = "member-privacy-other";
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      await setDoc(projectRef(db, otherProjectId), { title: "Other project", memberUids: [outsiderUid, viewerUid] });
+      for (const uid of [outsiderUid, viewerUid]) {
+        await setDoc(memberRef(db, uid, otherProjectId), { uid, role: "owner", email: `${uid}@example.test` });
+      }
+    });
+    for (const uid of [outsiderUid, viewerUid]) {
+      const db = firestoreFor(uid);
+      await assertSucceeds(getDocs(members(db, otherProjectId)));
+      await assertFails(getDoc(memberRef(db, editorUid)));
+      await assertFails(getDocs(members(db)));
+    }
+  });
+});
+
 describe("editor role", () => {
   it("reads and edits normal fields, production data, and tasks", async () => {
     const db = firestoreFor(editorUid);

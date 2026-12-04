@@ -1041,7 +1041,8 @@ service cloud.firestore {
       allow delete: if isOwner(projectId);
 
       match /members/{uid} {
-        allow read: if isMember(projectId);
+        allow get: if canEdit(projectId) || (isMember(projectId) && request.auth.uid == uid);
+        allow list: if canEdit(projectId);
         allow create: if (isOwner(projectId)
             && request.resource.data.uid == uid
             && validRole(request.resource.data.role)

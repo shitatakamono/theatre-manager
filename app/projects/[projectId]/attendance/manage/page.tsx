@@ -77,12 +77,12 @@ function memberName(member: ProjectMember | undefined, uid: string): string {
   return member?.displayName || member?.email || uid || "—";
 }
 
-async function fetchManagementData(projectId: string) {
+async function fetchManagementData(projectId: string, canReadMemberDirectory: boolean) {
   const [participants, rehearsals, records, members, project] = await Promise.all([
     getProjectPeopleWithFallback(projectId),
     getAllProjectRehearsals(projectId),
     getProjectAttendanceRecords(projectId),
-    getProjectMembers(projectId),
+    canReadMemberDirectory ? getProjectMembers(projectId) : [],
     getProjectPerformanceData(projectId),
   ]);
   return {
@@ -98,7 +98,7 @@ async function fetchManagementData(projectId: string) {
 export default function AttendanceManagePage({ params }: { params: Promise<{ projectId: string }> }) {
   const { projectId } = use(params);
   const { profile } = useAuth();
-  const { role } = useProjectAccess();
+  const { role, canReadMemberDirectory } = useProjectAccess();
   const { canView, canEdit } = getAttendanceManagementAccess(role);
   const [participants, setParticipants] = useState<ProjectPerson[]>([]);
   const [rehearsals, setRehearsals] = useState<Rehearsal[]>([]);
@@ -129,7 +129,7 @@ export default function AttendanceManagePage({ params }: { params: Promise<{ pro
     setLoading(true);
     setLoadError("");
     try {
-      const data = await fetchManagementData(projectId);
+      const data = await fetchManagementData(projectId, canReadMemberDirectory);
       setParticipants(data.participants);
       setRehearsals(data.rehearsals);
       setRecords(data.records);
@@ -145,7 +145,7 @@ export default function AttendanceManagePage({ params }: { params: Promise<{ pro
 
   useEffect(() => {
     let active = true;
-    void fetchManagementData(projectId)
+    void fetchManagementData(projectId, canReadMemberDirectory)
       .then((data) => {
         if (!active) return;
         setParticipants(data.participants);
@@ -160,7 +160,7 @@ export default function AttendanceManagePage({ params }: { params: Promise<{ pro
       })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [projectId]);
+  }, [canReadMemberDirectory, projectId]);
 
   function openEditor(participant: ProjectPerson, date: string, record: AttendanceRecord | null) {
     if (!canEdit) return;
