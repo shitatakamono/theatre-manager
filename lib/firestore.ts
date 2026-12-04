@@ -89,6 +89,7 @@ const projectsRef = collection(db, "projects");
 // 公演型
 export type Project = ProjectPerformanceData & {
   title: string;
+  organizationId?: string;
   start_date?: string;
   end_date?: string;
   show_start_date?: string;
@@ -102,6 +103,7 @@ export type Project = ProjectPerformanceData & {
 
 export type ProjectPerformanceRecord = {
   id: string;
+  organizationId?: string;
   legacyTitle?: string;
   startDate?: string;
   endDate?: string;
@@ -162,26 +164,6 @@ function requireActivityContext(activity?: ActivityWriteContext): ActivityWriteC
   return activity;
 }
 
-// 公演追加
-export async function addProject(data: Project, owner: UserProfile) {
-  const ref = doc(projectsRef);
-  const batch = writeBatch(db);
-  const now = Timestamp.now();
-  batch.set(ref, { ...data, memberUids: [owner.uid], createdAt: now });
-  batch.set(doc(ref, "members", owner.uid), {
-    ...owner,
-    displayName: getMemberDisplayName(owner),
-    email: normalizeInviteEmail(owner.email ?? ""),
-    role: "owner",
-    createdAt: now,
-    updatedAt: now,
-    joinedAt: now,
-    profileUpdatedAt: now,
-  } satisfies ProjectMember);
-  await batch.commit();
-  return ref.id;
-}
-
 // 公演一覧取得
 export async function getProjects(): Promise<(Project & { id: string })[]> {
   const snapshot = await getDocs(projectsRef);
@@ -237,6 +219,7 @@ export async function getProjectPerformanceData(
   return {
     id: project.id,
     legacyTitle: project.title,
+    organizationId: project.organizationId,
     startDate: project.start_date,
     endDate: project.end_date,
     showStartDate: project.show_start_date,

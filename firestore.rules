@@ -26,6 +26,30 @@ service cloud.firestore {
       return isMember(projectId) && role(projectId) == 'owner';
     }
 
+    function organizationPath(orgId) {
+      return /databases/$(database)/documents/organizations/$(orgId);
+    }
+
+    function currentOrganizationMemberPath(orgId) {
+      return /databases/$(database)/documents/organizations/$(orgId)/members/$(request.auth.uid);
+    }
+
+    function isOrganizationMember(orgId) {
+      return signedIn() && exists(organizationPath(orgId))
+        && exists(currentOrganizationMemberPath(orgId))
+        && get(currentOrganizationMemberPath(orgId)).data.uid == request.auth.uid
+        && get(currentOrganizationMemberPath(orgId)).data.role in ['admin', 'member'];
+    }
+
+    function isOrganizationAdmin(orgId) {
+      return isOrganizationMember(orgId) && get(currentOrganizationMemberPath(orgId)).data.role == 'admin';
+    }
+
+    function canCreateOrganizationProject(orgId) {
+      return orgId is string && orgId.matches('^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$')
+        && isOrganizationAdmin(orgId) && get(organizationPath(orgId)).data.active == true;
+    }
+
     function validRole(value) {
       return value in ['owner', 'editor', 'viewer'];
     }
@@ -1025,8 +1049,21 @@ service cloud.firestore {
             || (productionSections.hasOnly(['accounting']) && revisionIncremented('accounting'))));
     }
 
+    match /organizations/{orgId} {
+      allow get: if isOrganizationMember(orgId);
+      allow list, write: if false;
+
+      match /members/{uid} {
+        allow get: if isOrganizationAdmin(orgId) || (isOrganizationMember(orgId) && request.auth.uid == uid);
+        allow list: if isOrganizationAdmin(orgId);
+        allow write: if false;
+      }
+    }
+
     match /projects/{projectId} {
       allow create: if signedIn()
+        && request.resource.data.keys().hasAll(['organizationId'])
+        && canCreateOrganizationProject(request.resource.data.organizationId)
         && request.resource.data.memberUids is list
         && request.resource.data.memberUids.hasAll([request.auth.uid])
         && request.resource.data.memberUids.hasOnly([request.auth.uid])
@@ -1037,6 +1074,7 @@ service cloud.firestore {
       allow update: if ((isOwner(projectId) && validMemberUidsChange(projectId))
           || (canEdit(projectId) && memberUidsUnchanged())
           || validInviteClaimProjectUpdate(projectId))
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['organizationId'])
         && validSectionRevisionChange();
       allow delete: if isOwner(projectId);
 
@@ -1048,6 +1086,7 @@ service cloud.firestore {
             && validRole(request.resource.data.role)
             && getAfter(projectPath(projectId)).data.memberUids.hasAny([uid]))
           || (signedIn()
+            && !exists(projectPath(projectId))
             && uid == request.auth.uid
             && request.resource.data.uid == request.auth.uid
             && request.resource.data.role == 'owner'

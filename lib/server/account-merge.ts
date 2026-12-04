@@ -189,6 +189,7 @@ async function scanUnknownTopLevelReferences(db: Firestore, secondaryUid: string
     for (const document of documents.docs) {
       for (const [field, value] of Object.entries(document.data())) {
         if (HISTORICAL_UID_FIELDS.has(field) || !/Uids?$/.test(field)) continue;
+        if (field === "uid" && value === document.id && /^organizations\/[^/]+\/members\/[^/]+$/.test(document.ref.path)) continue;
         if (value === secondaryUid || Array.isArray(value) && value.includes(secondaryUid)) {
           unknown.add(`${collection.id}.${field}`);
         }
@@ -218,6 +219,23 @@ async function collectCalendarSide(db: Firestore, uid: string) {
   return { exists: connection.exists, mappingCount: mappings.size, activeOperations: Number(activeProvisioning) + activeMappings };
 }
 
+async function collectOrganizationMemberships(db: Firestore, primaryUid: string, secondaryUid: string) {
+  const organizations = await db.collection("organizations").listDocuments();
+  const memberships = await Promise.all(organizations.map(async (organization) => {
+    const members = organization.collection("members");
+    const [primary, secondary] = await db.getAll(members.doc(primaryUid), members.doc(secondaryUid));
+    const role = (member: FirebaseFirestore.DocumentSnapshot) => {
+      const value = member.data()?.role;
+      return typeof value === "string" ? value : null;
+    };
+    return primary.exists || secondary.exists ? [{
+      organizationId: organization.id, primaryRole: role(primary),
+      secondaryRole: role(secondary), secondaryExists: secondary.exists,
+    }] : [];
+  }));
+  return memberships.flat().sort((a, b) => a.organizationId.localeCompare(b.organizationId));
+}
+
 export async function collectAccountMergeInventory(input: {
   primaryUid: string;
   secondaryUid: string;
@@ -236,9 +254,10 @@ export async function collectAccountMergeInventory(input: {
   }
   const projectsSnapshot = await db.collection("projects").get();
   const projects = await Promise.all(projectsSnapshot.docs.map((project) => collectProjectInventory(project, input.primaryUid, input.secondaryUid)));
-  const [primaryLine, secondaryLine, primaryCalendar, secondaryCalendar] = await Promise.all([
+  const [primaryLine, secondaryLine, primaryCalendar, secondaryCalendar, organizations] = await Promise.all([
     collectLineSide(db, input.primaryUid), collectLineSide(db, input.secondaryUid),
     collectCalendarSide(db, input.primaryUid), collectCalendarSide(db, input.secondaryUid),
+    collectOrganizationMemberships(db, input.primaryUid, input.secondaryUid),
   ]);
   const nowMillis = Date.now();
   const uidPair = [input.primaryUid, input.secondaryUid];
@@ -259,6 +278,7 @@ export async function collectAccountMergeInventory(input: {
     primaryUid: input.primaryUid,
     secondaryUid: input.secondaryUid,
     auth: { primary: authInventory(primaryUser), secondary: authInventory(secondaryUser) },
+    organizations,
     projects: projects.filter((project) => project.primary.memberExists || project.secondary.memberExists
       || project.primary.inMemberUids || project.secondary.inMemberUids
       || project.primaryPersonIds.length || project.secondaryPersonIds.length

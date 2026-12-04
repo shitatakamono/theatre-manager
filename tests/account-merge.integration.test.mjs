@@ -37,7 +37,7 @@ async function clearData() {
     "lineSignupAttempts", "googleCalendarOAuthStates", "googleCalendarConnections",
     "googleCalendarSyncJobs", "projectInviteLinks", "lineNotificationDeliveries",
     "accountMergeAttempts", "accountMergeLocks",
-    "futureActiveData",
+    "futureActiveData", "organizations",
   ].map((name) => db.recursiveDelete(db.collection(name))));
 }
 
@@ -89,6 +89,24 @@ describe("account merge inventory and dry-run", () => {
     const inventory = await service.collectAccountMergeInventory({ primaryUid, secondaryUid, db, auth });
     const { assessAccountMerge } = await import("../lib/account-merge.ts");
     strictEqual(assessAccountMerge(inventory).classification, "needs_review");
+  });
+
+  it("blocks merging away an organization member and leaves conflicting roles intact", async () => {
+    const org = db.collection("organizations").doc("merge-fixture-org");
+    const primary = org.collection("members").doc(primaryUid);
+    const secondary = org.collection("members").doc(secondaryUid);
+    await org.set({ active: true, name: "Fixture organization" });
+    await primary.set({ uid: primaryUid, role: "member" });
+    const initial = await service.createAccountMergeDryRun({ primaryUid, secondaryUid, initiatedByUid: "internal-operator", db, auth });
+    strictEqual(initial.assessment.classification, "safe");
+    await secondary.set({ uid: secondaryUid, role: "admin" });
+    const checked = await service.createAccountMergeDryRun({ primaryUid, secondaryUid, initiatedByUid: "internal-operator", db, auth });
+    strictEqual(checked.assessment.classification, "blocked");
+    strictEqual(checked.assessment.findings.some(({code}) => code === "ORGANIZATION_ROLE_CONFLICT"), true);
+    strictEqual(checked.assessment.findings.some(({code}) => code === "SECONDARY_ORGANIZATION_MEMBERSHIP"), true);
+    strictEqual(checked.inventoryHash === initial.inventoryHash, false);
+    strictEqual((await primary.get()).data().role, "member");
+    strictEqual((await secondary.get()).data().role, "admin");
   });
 
   it("blocks different linked people and preserves history-only references", async () => {

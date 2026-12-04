@@ -9,6 +9,8 @@ export type AccountMergeReasonCode =
   | "ROLE_CONFLICT"
   | "SECONDARY_IS_OWNER"
   | "MEMBERSHIP_INCONSISTENT"
+  | "SECONDARY_ORGANIZATION_MEMBERSHIP"
+  | "ORGANIZATION_ROLE_CONFLICT"
   | "PERSON_CONFLICT"
   | "PERSON_LINK_INCONSISTENT"
   | "LINE_MAPPING_CONFLICT"
@@ -53,6 +55,7 @@ export type AccountMergeInventory = {
   secondaryUid: string;
   auth: { primary: AccountAuthInventory; secondary: AccountAuthInventory };
   projects: MembershipInventory[];
+  organizations?: { organizationId: string; primaryRole: string | null; secondaryRole: string | null; secondaryExists: boolean }[];
   line: {
     primaryLinked: boolean;
     secondaryLinked: boolean;
@@ -80,8 +83,9 @@ export type AccountMergeInventory = {
 export type AccountMergeFinding = {
   classification: Exclude<AccountMergeClassification, "safe">;
   code: AccountMergeReasonCode;
-  scope: "auth" | "project" | "person" | "line" | "calendar" | "active" | "unknown";
+  scope: "auth" | "project" | "organization" | "person" | "line" | "calendar" | "active" | "unknown";
   projectId?: string;
+  organizationId?: string;
 };
 
 export type AccountMergePlanItem = {
@@ -120,6 +124,14 @@ export function assessAccountMerge(inventory: AccountMergeInventory): AccountMer
   if (!inventory.auth.primary.hasGoogle) add({ classification: "unsupported", code: "PRIMARY_MISSING_GOOGLE", scope: "auth" });
   if (!inventory.auth.primary.hasGoogle && inventory.auth.secondary.hasGoogle) add({ classification: "unsupported", code: "SECONDARY_ONLY_GOOGLE", scope: "auth" });
   if (inventory.auth.primary.hasGoogle && inventory.auth.secondary.hasGoogle) add({ classification: "needs_review", code: "BOTH_HAVE_GOOGLE", scope: "auth" });
+
+  for (const { organizationId, primaryRole, secondaryRole, secondaryExists } of inventory.organizations ?? []) {
+    if (!secondaryExists) continue;
+    add({ classification: "blocked", code: "SECONDARY_ORGANIZATION_MEMBERSHIP", scope: "organization", organizationId });
+    if (primaryRole !== null && primaryRole !== secondaryRole) {
+      add({ classification: "blocked", code: "ORGANIZATION_ROLE_CONFLICT", scope: "organization", organizationId });
+    }
+  }
 
   for (const project of inventory.projects) {
     if (inconsistentMembership(project.primary) || inconsistentMembership(project.secondary)) {

@@ -577,25 +577,33 @@ describe("owner role", () => {
 });
 
 describe("new project bootstrap", () => {
+  const organizationId = "bootstrap-org";
+  beforeEach(async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      await setDoc(doc(db, "organizations", organizationId), { name: "Bootstrap fixture", active: true });
+      await setDoc(doc(db, "organizations", organizationId, "members", ownerUid), { uid: ownerUid, role: "admin" });
+    });
+  });
   it("allows one batch containing the creator as the sole owner", async () => {
     const db = firestoreFor(ownerUid);
     const id = "valid-bootstrap";
     const batch = writeBatch(db);
-    batch.set(projectRef(db, id), { title: "New", memberUids: [ownerUid] });
+    batch.set(projectRef(db, id), { title: "New", organizationId, memberUids: [ownerUid] });
     batch.set(memberRef(db, ownerUid, id), { uid: ownerUid, role: "owner" });
     await assertSucceeds(batch.commit());
   });
 
   it("denies project creation without the owner member document", async () => {
     const db = firestoreFor(ownerUid);
-    await assertFails(setDoc(projectRef(db, "missing-member"), { title: "No", memberUids: [ownerUid] }));
+    await assertFails(setDoc(projectRef(db, "missing-member"), { title: "No", organizationId, memberUids: [ownerUid] }));
   });
 
   it("denies an empty or different memberUids bootstrap", async () => {
     for (const [id, memberUids] of [["empty-members", []], ["different-member", [outsiderUid]]]) {
       const db = firestoreFor(ownerUid);
       const batch = writeBatch(db);
-      batch.set(projectRef(db, id), { title: "No", memberUids });
+      batch.set(projectRef(db, id), { title: "No", organizationId, memberUids });
       batch.set(memberRef(db, ownerUid, id), { uid: ownerUid, role: "owner" });
       await assertFails(batch.commit());
     }
@@ -605,7 +613,7 @@ describe("new project bootstrap", () => {
     const db = firestoreFor(ownerUid);
     const id = "different-owner";
     const batch = writeBatch(db);
-    batch.set(projectRef(db, id), { title: "No", memberUids: [outsiderUid] });
+    batch.set(projectRef(db, id), { title: "No", organizationId, memberUids: [outsiderUid] });
     batch.set(memberRef(db, outsiderUid, id), { uid: outsiderUid, role: "owner" });
     await assertFails(batch.commit());
   });
@@ -614,9 +622,95 @@ describe("new project bootstrap", () => {
     const db = firestoreFor(ownerUid);
     const id = "editor-bootstrap";
     const batch = writeBatch(db);
-    batch.set(projectRef(db, id), { title: "No", memberUids: [ownerUid] });
+    batch.set(projectRef(db, id), { title: "No", organizationId, memberUids: [ownerUid] });
     batch.set(memberRef(db, ownerUid, id), { uid: ownerUid, role: "editor" });
     await assertFails(batch.commit());
+  });
+});
+
+describe("organization isolation", () => {
+  const org = (db, id) => doc(db, "organizations", id);
+  const orgMember = (db, id, uid) => doc(db, "organizations", id, "members", uid);
+  const orgA = "fixture-org-a";
+  const orgB = "fixture-org-b";
+  beforeEach(async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      await Promise.all([
+        setDoc(org(db, orgA), { name: "Fixture A", active: true }),
+        setDoc(org(db, orgB), { name: "Fixture B", active: true }),
+        setDoc(org(db, "inactive-org"), { name: "Inactive", active: false }),
+        setDoc(orgMember(db, "inactive-org", ownerUid), { uid: ownerUid, role: "admin" }),
+        setDoc(orgMember(db, orgA, ownerUid), { uid: ownerUid, role: "admin" }),
+        setDoc(orgMember(db, orgA, viewerUid), { uid: viewerUid, role: "member" }),
+        setDoc(orgMember(db, orgB, outsiderUid), { uid: outsiderUid, role: "admin" }),
+        setDoc(projectRef(db, "private-a"), { organizationId: orgA, memberUids: [editorUid, viewerUid] }),
+        setDoc(memberRef(db, editorUid, "private-a"), { uid: editorUid, role: "owner", email: "owner@example.test" }),
+        setDoc(memberRef(db, viewerUid, "private-a"), { uid: viewerUid, role: "viewer" }),
+        setDoc(taskRef(db, "private-task", "private-a"), customTaskData(editorUid)),
+        setDoc(projectRef(db, "private-b"), { organizationId: orgB, memberUids: [outsiderUid, viewerUid] }),
+        setDoc(memberRef(db, outsiderUid, "private-b"), { uid: outsiderUid, role: "owner" }),
+        setDoc(memberRef(db, viewerUid, "private-b"), { uid: viewerUid, role: "viewer" }),
+        setDoc(projectRef(db, "unbootstrapped"), { memberUids: [ownerUid] }),
+      ]);
+    });
+  });
+
+  it("keeps organization data private and blocks client role changes", async () => {
+    const admin = firestoreFor(ownerUid);
+    const member = firestoreFor(viewerUid);
+    await assertSucceeds(getDoc(org(admin, orgA)));
+    await assertSucceeds(getDoc(org(member, orgA)));
+    await assertSucceeds(getDoc(orgMember(member, orgA, viewerUid)));
+    await assertFails(getDoc(org(admin, orgB)));
+    await assertFails(getDoc(org(firestoreFor(), orgA)));
+    await assertFails(getDocs(collection(admin, "organizations")));
+    await assertFails(getDoc(orgMember(member, orgA, ownerUid)));
+    await assertFails(updateDoc(orgMember(member, orgA, viewerUid), { role: "admin" }));
+    await assertFails(setDoc(orgMember(admin, orgB, ownerUid), { uid: ownerUid, role: "admin" }));
+    await assertFails(updateDoc(org(admin, orgA), { active: false }));
+  });
+
+  it("requires an active organization and its admin for a new project", async () => {
+    for (const [uid, organizationId] of [[ownerUid, orgB], [viewerUid, orgA], [ownerUid, "inactive-org"], [ownerUid, "missing-org"], [ownerUid, undefined]]) {
+      const db = firestoreFor(uid);
+      const batch = writeBatch(db);
+      batch.set(projectRef(db, "denied-org-create"), {
+        title: "No", memberUids: [uid], ...(organizationId ? { organizationId } : {}),
+      });
+      batch.set(memberRef(db, uid, "denied-org-create"), { uid, role: "owner" });
+      await assertFails(batch.commit());
+    }
+    const admin = firestoreFor(ownerUid);
+    await assertFails(setDoc(memberRef(admin, ownerUid, "unbootstrapped"), { uid: ownerUid, role: "owner" }));
+  });
+
+  it("keeps project permissions separate and allows membership in two organizations' projects", async () => {
+    const admin = firestoreFor(ownerUid);
+    const projectOwner = firestoreFor(editorUid);
+    const viewer = firestoreFor(viewerUid);
+    await assertFails(getDoc(projectRef(admin, "private-a")));
+    await assertFails(getDoc(taskRef(admin, "private-task", "private-a")));
+    await assertFails(getDocs(collection(admin, "projects", "private-a", "members")));
+    await assertFails(getDoc(org(projectOwner, orgA)));
+    await assertSucceeds(updateDoc(projectRef(projectOwner, "private-a"), { title: "Approved" }));
+    for (const id of ["private-a", "private-b"]) {
+      await assertSucceeds(getDoc(projectRef(viewer, id)));
+      await assertSucceeds(getDoc(memberRef(viewer, viewerUid, id)));
+      await assertFails(getDocs(collection(viewer, "projects", id, "members")));
+    }
+    await assertFails(getDoc(memberRef(viewer, editorUid, "private-a")));
+    const projects = await assertSucceeds(getDocs(query(collection(viewer, "projects"), where("memberUids", "array-contains", viewerUid))));
+    deepStrictEqual(projects.docs.map(({ id }) => id).sort(), ["private-a", "private-b", projectId].sort());
+  });
+
+  it("does not allow clients to assign, replace or delete organizationId even as project owners", async () => {
+    const owner = firestoreFor(editorUid);
+    await assertFails(updateDoc(projectRef(owner, "private-a"), { organizationId: orgB }));
+    await assertFails(updateDoc(projectRef(owner, "private-a"), { organizationId: deleteField() }));
+    const legacyOwner = firestoreFor(ownerUid);
+    await assertFails(updateDoc(projectRef(legacyOwner), { organizationId: orgA }));
+    await assertSucceeds(updateDoc(projectRef(legacyOwner), { title: "Legacy remains editable" }));
   });
 });
 
