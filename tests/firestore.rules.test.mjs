@@ -582,7 +582,7 @@ describe("new project bootstrap", () => {
     await testEnv.withSecurityRulesDisabled(async (context) => {
       const db = context.firestore();
       await setDoc(doc(db, "organizations", organizationId), { name: "Bootstrap fixture", active: true });
-      await setDoc(doc(db, "organizations", organizationId, "members", ownerUid), { uid: ownerUid, role: "admin" });
+      await setDoc(doc(db, "organizations", organizationId, "organizationMembers", ownerUid), { uid: ownerUid, role: "admin" });
     });
   });
   it("allows one batch containing the creator as the sole owner", async () => {
@@ -630,7 +630,7 @@ describe("new project bootstrap", () => {
 
 describe("organization isolation", () => {
   const org = (db, id) => doc(db, "organizations", id);
-  const orgMember = (db, id, uid) => doc(db, "organizations", id, "members", uid);
+  const orgMember = (db, id, uid) => doc(db, "organizations", id, "organizationMembers", uid);
   const orgA = "fixture-org-a";
   const orgB = "fixture-org-b";
   beforeEach(async () => {
@@ -669,6 +669,13 @@ describe("organization isolation", () => {
     await assertFails(updateDoc(orgMember(member, orgA, viewerUid), { role: "admin" }));
     await assertFails(setDoc(orgMember(admin, orgB, ownerUid), { uid: ownerUid, role: "admin" }));
     await assertFails(updateDoc(org(admin, orgA), { active: false }));
+    // Migration metadata is private even to an organization admin.
+    const receipt = (db) => doc(db, "organizationMigrationReceipts", "private-fixture");
+    await testEnv.withSecurityRulesDisabled(async (context) => setDoc(receipt(context.firestore()), { organizationId: orgA }));
+    await assertFails(getDoc(receipt(admin)));
+    await assertFails(getDoc(receipt(firestoreFor())));
+    await assertFails(setDoc(receipt(admin), { organizationId: orgB }));
+    await assertFails(getDoc(doc(admin, "organizations", orgA, "members", ownerUid)));
   });
 
   it("requires an active organization and its admin for a new project", async () => {

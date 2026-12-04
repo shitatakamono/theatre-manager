@@ -31,7 +31,7 @@ service cloud.firestore {
     }
 
     function currentOrganizationMemberPath(orgId) {
-      return /databases/$(database)/documents/organizations/$(orgId)/members/$(request.auth.uid);
+      return /databases/$(database)/documents/organizations/$(orgId)/organizationMembers/$(request.auth.uid);
     }
 
     function isOrganizationMember(orgId) {
@@ -1049,11 +1049,15 @@ service cloud.firestore {
             || (productionSections.hasOnly(['accounting']) && revisionIncremented('accounting'))));
     }
 
+    match /organizationMigrationReceipts/{receiptId} {
+      allow read, write: if false;
+    }
+
     match /organizations/{orgId} {
       allow get: if isOrganizationMember(orgId);
       allow list, write: if false;
 
-      match /members/{uid} {
+      match /organizationMembers/{uid} {
         allow get: if isOrganizationAdmin(orgId) || (isOrganizationMember(orgId) && request.auth.uid == uid);
         allow list: if isOrganizationAdmin(orgId);
         allow write: if false;

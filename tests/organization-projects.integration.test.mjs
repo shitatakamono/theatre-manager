@@ -2,7 +2,7 @@ import { deepStrictEqual, rejects, strictEqual } from "node:assert/strict";
 import { after, before, beforeEach, it } from "node:test";
 import { deleteApp, getApp, getApps } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
-import { migrateOrganization } from "../lib/server/organization-migration.ts";
+import { migrateOrganization, restoreOrganizationMigration } from "../lib/server/organization-migration.ts";
 import { createOrganizationProject, listCreatableOrganizations } from "../lib/server/organization-projects.ts";
 import { createOrganizationProjectHandlers } from "../lib/server/organization-project-handler.ts";
 
@@ -13,12 +13,12 @@ const org = (id) => db.collection("organizations").doc(id);
 const project = (id) => db.collection("projects").doc(id);
 const adminUid = "fixture-admin";
 const otherUid = "fixture-other-admin";
-const member = (ref, uid) => ref.collection("members").doc(uid);
+const member = (ref, uid) => ref.collection(ref.parent.id === "organizations" ? "organizationMembers" : "members").doc(uid);
 const manifest = (projectIds) => ({ firebaseProjectId, organizationId: "migrated-fixture",
   name: "Fixture Migration", adminUids: [adminUid], projectIds });
 
 async function clear() {
-  for (const name of ["projects", "organizations", "projectInviteLinks"]) {
+  for (const name of ["projects", "organizations", "projectInviteLinks", "organizationMigrationReceipts"]) {
     await db.recursiveDelete(db.collection(name));
   }
 }
@@ -128,4 +128,82 @@ it("does not promote an existing ordinary organization member or reactivate orph
   strictEqual(conflict.adminConflicts, 1);
   await rejects(() => migrateOrganization(getApp(), input, { confirmHash: conflict.hash }), /conflicts/);
   strictEqual((await existing.get()).data().role, "member");
+});
+
+async function applyFixtureMigration(input) {
+  const plan = await migrateOrganization(getApp(), input);
+  return migrateOrganization(getApp(), input, { confirmHash: plan.hash });
+}
+
+it("restores only migration writes and preserves existing organization data, membership, and project content", async () => {
+  const input = { ...manifest(["selected", "existing"]), adminUids: [adminUid, otherUid] };
+  const target = org(input.organizationId);
+  const existing = { title: "Already assigned", organizationId: target.id };
+  const selected = { title: "Selected", memberUids: [adminUid] };
+  await Promise.all([
+    target.set({ name: input.name, active: true }),
+    member(target, otherUid).set({ uid: otherUid, role: "admin" }),
+    project("selected").set(selected),
+    project("existing").set(existing),
+    project("another").set({ organizationId: "another-org" }),
+  ]);
+  const { receiptId } = await applyFixtureMigration(input);
+  const plan = await restoreOrganizationMigration(getApp(), receiptId);
+  strictEqual(plan.blocked, false);
+  strictEqual(plan.appliedWrites, 0);
+  deepStrictEqual(plan.assignedProjectIds, ["selected"]);
+  strictEqual((await member(target, adminUid).get()).exists, true);
+  await restoreOrganizationMigration(getApp(), receiptId, { confirmHash: plan.hash });
+  deepStrictEqual((await project("selected").get()).data(), selected);
+  deepStrictEqual((await project("existing").get()).data(), existing);
+  strictEqual((await project("another").get()).data().organizationId, "another-org");
+  strictEqual((await member(target, otherUid).get()).data().role, "admin");
+  strictEqual((await member(target, adminUid).get()).exists, false);
+  strictEqual((await target.get()).exists, true);
+  await rejects(() => restoreOrganizationMigration(getApp(), receiptId, { confirmHash: plan.hash }), /already restored/);
+});
+
+it("removes an unused organization created by the migration and rejects a wrong restore hash", async () => {
+  const input = manifest(["selected"]);
+  await project("selected").set({ title: "Selected" });
+  const { receiptId } = await applyFixtureMigration(input);
+  const plan = await restoreOrganizationMigration(getApp(), receiptId);
+  strictEqual(plan.writes, 3);
+  await rejects(() => restoreOrganizationMigration(getApp(), receiptId, { confirmHash: receiptId }), /plan changed/);
+  const report = await restoreOrganizationMigration(getApp(), receiptId, { confirmHash: plan.hash });
+  strictEqual(report.appliedWrites, 3);
+  strictEqual((await org(input.organizationId).get()).exists, false);
+  strictEqual((await member(org(input.organizationId), adminUid).get()).exists, false);
+  deepStrictEqual((await project("selected").get()).data(), { title: "Selected" });
+});
+
+it("stops all restore writes when a migrated project changes after restore dry-run", async () => {
+  const input = manifest(["first", "second"]);
+  await Promise.all(input.projectIds.map((id) => project(id).set({ title: id })));
+  const { receiptId } = await applyFixtureMigration(input);
+  const plan = await restoreOrganizationMigration(getApp(), receiptId);
+  strictEqual(plan.blocked, false);
+  await project("second").update({ title: "Changed" });
+  strictEqual((await restoreOrganizationMigration(getApp(), receiptId)).conflict, "changed_since_migration");
+  await rejects(() => restoreOrganizationMigration(getApp(), receiptId, { confirmHash: plan.hash }), /restore conflicts/);
+  strictEqual((await project("first").get()).data().organizationId, input.organizationId);
+  strictEqual((await member(org(input.organizationId), adminUid).get()).exists, true);
+});
+
+it("refuses restore if a project now references the organization or additional member data exists", async () => {
+  const input = manifest([]);
+  const { receiptId } = await applyFixtureMigration(input);
+  const plan = await restoreOrganizationMigration(getApp(), receiptId);
+  const newId = await createOrganizationProject(db, { uid: adminUid }, { title: "New", organizationId: input.organizationId });
+  await rejects(() => restoreOrganizationMigration(getApp(), receiptId, { confirmHash: plan.hash }), /restore conflicts/);
+  strictEqual((await project(newId).get()).exists, true);
+  await db.recursiveDelete(project(newId));
+  const target = org(input.organizationId);
+  await member(target, otherUid).set({ uid: otherUid, role: "member" });
+  strictEqual((await restoreOrganizationMigration(getApp(), receiptId)).conflict, "changed_since_migration");
+  await member(target, otherUid).delete();
+  await member(target, adminUid).collection("extra").doc("reference").set({ active: true });
+  strictEqual((await restoreOrganizationMigration(getApp(), receiptId)).conflict, "unsupported_reference");
+  await rejects(() => restoreOrganizationMigration(getApp(), receiptId, { confirmHash: plan.hash }), /restore conflicts/);
+  strictEqual((await target.get()).exists, true);
 });

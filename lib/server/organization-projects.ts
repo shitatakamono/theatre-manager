@@ -23,7 +23,7 @@ export async function listCreatableOrganizations(db: Firestore, uid: string): Pr
   const result: CreatableOrganization[] = [];
   for (let offset = 0; offset < active.size; offset += 100) {
     const organizations = active.docs.slice(offset, offset + 100);
-    const refs = organizations.map((organization) => organization.ref.collection("members").doc(uid));
+    const refs = organizations.map((organization) => organization.ref.collection("organizationMembers").doc(uid));
     const memberships = await db.getAll(...refs, { fieldMask: ["uid", "role"] });
     const authorized = new Set(memberships.filter((membership) => canCreateProject(membership.data(), uid))
       .map((membership) => membership.ref.parent.parent!.id));
@@ -50,7 +50,7 @@ export async function createOrganizationProject(
   const organization = db.collection("organizations").doc(organizationId);
   const project = db.collection("projects").doc();
   await db.runTransaction(async (tx) => {
-    const [org, member] = await tx.getAll(organization, organization.collection("members").doc(creator.uid));
+    const [org, member] = await tx.getAll(organization, organization.collection("organizationMembers").doc(creator.uid));
     if (org.data()?.active !== true || !canCreateProject(member.data(), creator.uid)) {
       throw new OrganizationProjectError(403, "この団体で公演を作成する権限がありません");
     }

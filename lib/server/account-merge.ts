@@ -35,7 +35,7 @@ const KNOWN_TOP_LEVEL_COLLECTIONS = new Set([
   "lineAuthTickets", "lineLoginStates", "lineSignupAttempts", "lineSignupLocks",
   "googleCalendarConnections", "googleCalendarSyncJobs", "googleCalendarOAuthStates",
   "projectInviteLinks", "publicRehearsalShares", "accountMergeAttempts",
-  "accountMergeLocks", "accountMergeAliases",
+  "accountMergeLocks", "accountMergeAliases", "organizationMigrationReceipts",
 ]);
 
 export class AccountMergeError extends Error {
@@ -189,7 +189,7 @@ async function scanUnknownTopLevelReferences(db: Firestore, secondaryUid: string
     for (const document of documents.docs) {
       for (const [field, value] of Object.entries(document.data())) {
         if (HISTORICAL_UID_FIELDS.has(field) || !/Uids?$/.test(field)) continue;
-        if (field === "uid" && value === document.id && /^organizations\/[^/]+\/members\/[^/]+$/.test(document.ref.path)) continue;
+        if (field === "uid" && value === document.id && /^organizations\/[^/]+\/organizationMembers\/[^/]+$/.test(document.ref.path)) continue;
         if (value === secondaryUid || Array.isArray(value) && value.includes(secondaryUid)) {
           unknown.add(`${collection.id}.${field}`);
         }
@@ -222,7 +222,7 @@ async function collectCalendarSide(db: Firestore, uid: string) {
 async function collectOrganizationMemberships(db: Firestore, primaryUid: string, secondaryUid: string) {
   const organizations = await db.collection("organizations").listDocuments();
   const memberships = await Promise.all(organizations.map(async (organization) => {
-    const members = organization.collection("members");
+    const members = organization.collection("organizationMembers");
     const [primary, secondary] = await db.getAll(members.doc(primaryUid), members.doc(secondaryUid));
     const role = (member: FirebaseFirestore.DocumentSnapshot) => {
       const value = member.data()?.role;

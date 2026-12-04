@@ -37,7 +37,7 @@ async function clearData() {
     "lineSignupAttempts", "googleCalendarOAuthStates", "googleCalendarConnections",
     "googleCalendarSyncJobs", "projectInviteLinks", "lineNotificationDeliveries",
     "accountMergeAttempts", "accountMergeLocks",
-    "futureActiveData", "organizations",
+    "futureActiveData", "organizations", "organizationMigrationReceipts",
   ].map((name) => db.recursiveDelete(db.collection(name))));
 }
 
@@ -93,10 +93,11 @@ describe("account merge inventory and dry-run", () => {
 
   it("blocks merging away an organization member and leaves conflicting roles intact", async () => {
     const org = db.collection("organizations").doc("merge-fixture-org");
-    const primary = org.collection("members").doc(primaryUid);
-    const secondary = org.collection("members").doc(secondaryUid);
+    const primary = org.collection("organizationMembers").doc(primaryUid);
+    const secondary = org.collection("organizationMembers").doc(secondaryUid);
     await org.set({ active: true, name: "Fixture organization" });
     await primary.set({ uid: primaryUid, role: "member" });
+    await db.collection("organizationMigrationReceipts").doc("historical-grant").set({ grantedUids: [secondaryUid] });
     const initial = await service.createAccountMergeDryRun({ primaryUid, secondaryUid, initiatedByUid: "internal-operator", db, auth });
     strictEqual(initial.assessment.classification, "safe");
     await secondary.set({ uid: secondaryUid, role: "admin" });
