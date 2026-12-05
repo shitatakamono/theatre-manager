@@ -70,24 +70,44 @@ describe("public performance export", () => {
       match(output, /学生証をご提示ください/);
       match(output, /関係者表示名/);
     }
-    match(text, /前売学生：0円/);
-    match(text, /当日一般：未設定/);
-    deepStrictEqual(publicData.tickets, { isPaid: true, advanceGeneral: 2500, advanceStudent: 0,
+    match(text, /【チケット料金】\n有料公演\n前売一般：2,500円\n前売学生：0円\n当日一般：未設定\n当日学生：1,500円\n備考：学生証をご提示ください/);
+    deepStrictEqual(JSON.parse(json).tickets, { isPaid: true, advanceGeneral: 2500, advanceStudent: 0,
       doorGeneral: null, doorStudent: 1500, note: "学生証をご提示ください" });
   });
 
-  it("includes only explicitly opted-in contact details and distinguishes free from missing", () => {
+  it("includes only explicitly opted-in contact details", () => {
     const { publicData } = buildPerformanceExport({ ...input, includeContactDetails: true });
     equal(publicData.contact.email, "public@example.test");
     match(formatPerformanceExportText(publicData), /電話：000-0000-0000/);
-    const unconfigured = buildPerformanceExport({ ...input, ticketPricingConfigured: false, intermissionConfigured: false });
-    equal(unconfigured.publicData.tickets.isPaid, null);
-    equal(unconfigured.publicData.performance.hasIntermission, undefined);
-    equal(unconfigured.publicData.tickets.advanceStudent, null);
-    match(formatPerformanceExportText(unconfigured.publicData), /料金未設定/);
-    const free = buildPerformanceExport({ ...input, data: { tickets: { isPaid: false } } });
-    equal(free.publicData.tickets.isPaid, false);
-    equal(free.publicData.tickets.advanceStudent, null);
-    match(formatPerformanceExportText(free.publicData), /無料公演/);
+  });
+
+  it("shows free admission without listing individual prices, even if prior prices are stored", () => {
+    const { publicData } = buildPerformanceExport({
+      ...input, data: { tickets: { ...data.tickets, isPaid: false, note: "要予約" } },
+    });
+    const json = JSON.parse(JSON.stringify(publicData));
+    deepStrictEqual(json.tickets, { isPaid: false, advanceGeneral: null, advanceStudent: null,
+      doorGeneral: null, doorStudent: null, note: "要予約" });
+    const text = formatPerformanceExportText(publicData);
+    match(text, /【チケット料金】\n無料公演\n備考：要予約(?:\n\n|$)/);
+    doesNotMatch(text, /前売一般|前売学生|当日一般|当日学生|料金未設定/);
+  });
+
+  it("shows unconfigured pricing as distinct from free and includes a saved note", () => {
+    const { publicData, missing } = buildPerformanceExport({
+      ...input, data: { ...data, tickets: { isPaid: false, note: "料金は後日発表" } },
+      ticketPricingConfigured: false, intermissionConfigured: false,
+    });
+    const json = JSON.parse(JSON.stringify(publicData));
+    deepStrictEqual(json.tickets, { isPaid: null, advanceGeneral: null, advanceStudent: null,
+      doorGeneral: null, doorStudent: null, note: "料金は後日発表" });
+    equal(publicData.performance.hasIntermission, undefined);
+    deepStrictEqual(missing, ["チケット料金"]);
+    const text = formatPerformanceExportText(publicData);
+    match(text, /【チケット料金】\n料金未設定\n備考：料金は後日発表(?:\n\n|$)/);
+    doesNotMatch(text, /前売一般|前売学生|当日一般|当日学生|無料公演/);
+    const noTickets = buildPerformanceExport({ ...input, data: {} }).publicData;
+    equal(noTickets.tickets.isPaid, null);
+    match(formatPerformanceExportText(noTickets), /【チケット料金】\n料金未設定$/);
   });
 });

@@ -158,7 +158,10 @@ export function formatPerformanceExportText(data: ReturnType<typeof buildPerform
       [entry.role, entry.members.join("、")].filter(Boolean).join("："))),
     block("チケット料金", [
       data.tickets.isPaid === null ? "料金未設定" : data.tickets.isPaid ? "有料公演" : "無料公演",
-      ...prices.map(([key, label]) => line(label, data.tickets[key] === null ? "未設定" : `${data.tickets[key].toLocaleString("ja-JP")}円`)),
+      ...(data.tickets.isPaid === true ? prices.map(([key, label]) => {
+        const value = data.tickets[key];
+        return line(label, value === null ? "未設定" : `${value.toLocaleString("ja-JP")}円`);
+      }) : []),
       line("備考", data.tickets.note),
     ]),
     block("クレジット", [
