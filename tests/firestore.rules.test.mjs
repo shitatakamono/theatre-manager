@@ -2043,3 +2043,19 @@ describe("server-only rehearsal share state", () => {
     }
   });
 });
+
+it("denies direct Drive folder and approval access to every project role", async () => {
+  const path = ["projects", projectId, "driveFolders", "fixture-shared-root"];
+  const value = { name: "Fixture", audience: "members", revision: "fixture" };
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), ...path), value);
+  });
+  for (const uid of [ownerUid, editorUid, viewerUid, outsiderUid, null]) {
+    const db = firestoreFor(uid);
+    await assertFails(getDoc(doc(db, ...path)));
+    await assertFails(getDocs(collection(db, ...path.slice(0, -1))));
+    await assertFails(updateDoc(doc(db, ...path), { audience: "editors" }));
+    await assertFails(deleteDoc(doc(db, ...path)));
+    await assertFails(setDoc(doc(db, "driveFolderApprovals", projectId), { folders: [path.at(-1)] }));
+  }
+});

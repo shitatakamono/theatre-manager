@@ -84,7 +84,7 @@ describe("production asset values", () => {
 
   it("links the logo-material check and project navigation to the asset list", async () => {
     const flyer = await readFile(new URL("../app/projects/[projectId]/production/[section]/FlyerManagementClient.tsx", import.meta.url), "utf8");
-    strictEqual(flyer.includes("登録済みの制作素材を見る"), true);
+    strictEqual(flyer.includes("登録済みの共有資料を見る"), true);
     strictEqual(flyer.includes("/assets"), true);
   });
 });

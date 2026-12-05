@@ -26,7 +26,7 @@ export class FlyerReferencedByProductionAssetError extends Error {
   readonly code = "flyer_referenced_by_asset";
 
   constructor() {
-    super("このチラシは制作素材から参照されています。関連する制作素材の設定を解除してから削除してください。");
+    super("このチラシは個別登録資料から参照されています。関連する個別登録資料の設定を解除してから削除してください。");
     this.name = "FlyerReferencedByProductionAssetError";
   }
 }

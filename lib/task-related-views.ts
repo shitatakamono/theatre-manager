@@ -12,7 +12,7 @@ export const TASK_RELATED_VIEW_DEFINITIONS = [
   { id: "production-reception", label: "当日受付", path: "production/reception" },
   { id: "production-accounting", label: "会計", path: "production/accounting" },
   { id: "external-performances", label: "折込管理", path: "external-performances" },
-  { id: "production-assets", label: "制作素材", path: "assets" },
+  { id: "production-assets", label: "共有資料", path: "assets" },
 ] as const;
 
 export type TaskRelatedView = (typeof TASK_RELATED_VIEW_DEFINITIONS)[number]["id"];

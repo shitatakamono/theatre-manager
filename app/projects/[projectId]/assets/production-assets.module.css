@@ -19,3 +19,29 @@
 .formGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 11px; padding: 16px 18px; }.formGrid label { display: grid; gap: 5px; }.formGrid label > span { color: #66746e; font-size: 10px; font-weight: 850; }.formGrid input, .formGrid select, .formGrid textarea { width: 100%; border: 1px solid #c6d1cc; border-radius: 6px; background: #fff; padding: 8px 9px; color: #263a33; font: inherit; font-size: 12px; }.formGrid input, .formGrid select { min-height: 40px; }.formGrid textarea { resize: vertical; }.wide { grid-column: 1 / -1; }
 .editor > footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid #d9e1dd; padding: 13px 18px; }.editor > footer > div { display: flex; align-items: center; gap: 7px; }.editor > footer p { max-width: 260px; color: #a23830; font-size: 11px; }.editor > footer button { min-height: 40px; border: 1px solid #c3cec9; border-radius: 6px; background: #fff; padding: 8px 13px; color: #52605b; font-weight: 800; cursor: pointer; }.editor > footer button:disabled { opacity: .55; }.editor > footer .saveButton { border-color: #286c55; background: #286c55; color: #fff; }.editor > footer .deleteButton { border-color: #d8a9a5; color: #a23830; }
 @media (max-width: 700px) { .page { width: min(100% - 24px, 1040px); padding-top: 18px; }.heading { align-items: flex-start; flex-direction: column; gap: 10px; }.heading h1 { font-size: 23px; }.heading > button { width: 100%; min-height: 44px; }.tableWrap { display: none; }.cards { display: grid; gap: 9px; margin-top: 14px; }.cards article { border: 1px solid #d6dfdb; border-radius: 9px; background: #fff; padding: 13px; }.cards header { display: flex; justify-content: space-between; gap: 10px; }.cards h2 { margin: 2px 0 0; font-size: 16px; }.cards p { overflow: hidden; margin-top: 10px; color: #65736d; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }.cards footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; }.cards footer span { color: #7a8681; font-size: 9px; }.overlay { align-items: end; padding: 0; }.editor { width: 100%; max-height: 94vh; border-radius: 14px 14px 0 0; }.formGrid { grid-template-columns: 1fr; }.wide { grid-column: 1; }.editor > footer { align-items: stretch; flex-direction: column; }.editor > footer > div { display: grid; grid-template-columns: 1fr 1fr; }.editor > footer > div:first-child { grid-template-columns: 1fr; }.editor > footer p { grid-column: 1 / -1; max-width: none; }.editor > footer button { min-height: 44px; } }
+
+.drivePanel { margin: 18px 0 26px; padding: clamp(12px, 3vw, 20px); border: 1px solid #c4d9ce; border-radius: 10px; background: #f8fbf9; }
+.drivePanel h2, .heading h2 { margin: 0 0 4px; font-size: 20px; }
+.drivePanel h3 { margin: 0; font-size: 16px; }
+.drivePanel p { color: #52645c; font-size: 13px; }
+.drivePanel button { min-height: 44px; border: 1px solid #a9c1b7; border-radius: 6px; padding: 7px 10px; background: #fff; color: #275e4b; font-weight: 750; cursor: pointer; overflow-wrap: anywhere; }
+.drivePanel button:disabled { cursor: default; opacity: .6; }
+.drivePanel button[aria-pressed="true"], .driveEditor button[type="submit"] { background: #286c55; color: #fff; }
+.driveActions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.driveFolders, .driveFiles { list-style: none; padding: 0; }
+.driveFolders { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.driveFolders li { display: flex; gap: 4px; min-width: 0; max-width: 100%; }
+.driveFolders small { display: block; font-size: 11px; }
+.driveContents { border-top: 1px solid #c4d9ce; }
+.driveFiles { border: 1px solid #d6dfdb; border-radius: 7px; background: #fff; margin: 10px 0; }
+.driveFiles li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .75fr); align-items: center; gap: 6px 12px; padding: 8px 10px; overflow-wrap: anywhere; }
+.driveFiles li + li { border-top: 1px solid #e2e8e5; }
+.driveFiles a { color: #21654e; text-decoration: underline; text-underline-offset: 3px; }
+.driveFiles small { color: #52645c; }
+.driveEditor { display: grid; gap: 8px; padding: 12px; border: 1px solid #c4d9ce; border-radius: 8px; background: #fff; }
+.driveEditor label { display: grid; gap: 4px; font-size: 13px; }
+.driveEditor input, .driveEditor select { width: 100%; min-height: 44px; border: 1px solid #a9c1b7; border-radius: 6px; padding: 7px; }
+.drivePanel .error { color: #a23830; }
+@media (max-width: 700px) {
+  .driveFiles li { grid-template-columns: minmax(0, 1fr); }
+}

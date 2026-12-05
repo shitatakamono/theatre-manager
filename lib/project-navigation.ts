@@ -18,7 +18,7 @@ export function buildProjectNavigation(projectId: string): ProjectNavigationMode
       { label: "公演トップ", href: base },
       { label: "稽古スケジュール", href: `${base}/rehearsals` },
       { label: "制作タスク", href: `${base}/tasks` },
-      { label: "制作素材", href: `${base}/assets` },
+      { label: "共有資料", href: `${base}/assets` },
     ],
     management: [
       { label: "関係者管理", href: `${base}/people` },

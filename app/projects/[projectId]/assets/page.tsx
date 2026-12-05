@@ -17,6 +17,7 @@ import {
 } from "@/lib/production-assets";
 import { isConflictError } from "@/lib/project-revisions";
 import { useProjectAccess } from "../ProjectAccess";
+import DriveFoldersPanel from "./DriveFoldersPanel";
 import styles from "./production-assets.module.css";
 
 type Props = { params: Promise<{ projectId: string }> };
@@ -51,7 +52,7 @@ export default function ProductionAssetsPage({ params }: Props) {
         setItems(records);
         setFlyers(project ? [buildLegacyFlyer(project.production?.flyer?.flyer), ...flyerRecords] : flyerRecords);
       })
-      .catch(() => { if (active) setError("制作素材を取得できませんでした。"); })
+      .catch(() => { if (active) setError("個別登録資料を取得できませんでした。"); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [projectId]);
@@ -111,11 +112,16 @@ export default function ProductionAssetsPage({ params }: Props) {
 
   return <main className={styles.page}>
     <header className={styles.heading}>
-      <div><p>PRODUCTION ASSETS</p><h1>制作素材</h1><span>ロゴや写真など、制作素材の保存場所をまとめます。</span></div>
+      <h1>共有資料</h1>
+    </header>
+    <DriveFoldersPanel projectId={projectId} />
+    <section aria-labelledby="individual-assets">
+    <header className={styles.heading}>
+      <div><h2 id="individual-assets">個別登録資料</h2><span>Dropboxや外部サイト、個別ファイルへのリンクを登録できます。</span></div>
       {canEdit && <button type="button" onClick={openCreate}>＋ 素材を追加</button>}
     </header>
     {error && !open && <p className={styles.error} role="alert">{error}</p>}
-    {loading ? <p className={styles.empty}>読み込み中…</p> : items.length === 0 ? <p className={styles.empty}>登録されている制作素材はありません。</p> : <>
+    {loading ? <p className={styles.empty}>読み込み中…</p> : items.length === 0 ? <p className={styles.empty}>個別登録資料はありません。</p> : <>
       <div className={styles.tableWrap}><table><thead><tr><th>素材名</th><th>種別</th><th>関連チラシ</th><th>保存場所</th><th>更新日時</th>{canEdit && <th>操作</th>}</tr></thead><tbody>{items.map((item) => <tr key={item.id}>
         <td><strong>{item.name}</strong>{item.note && <span>{item.note}</span>}</td><td>{getProductionAssetTypeLabel(item.type)}</td>
         <td>{relatedFlyerLabel(item) || <em>なし</em>}</td><td>{item.url ? <a href={item.url} target="_blank" rel="noopener noreferrer">開く ↗</a> : <em>未登録</em>}</td><td>{formatUpdatedAt(item.updatedAt)}</td>
@@ -136,5 +142,6 @@ export default function ProductionAssetsPage({ params }: Props) {
         <footer><div>{editing && <button className={styles.deleteButton} type="button" disabled={saving} onClick={() => void remove()}>素材情報を削除</button>}</div><div>{error && <p role="alert">{error}</p>}<button type="button" disabled={saving} onClick={close}>キャンセル</button><button className={styles.saveButton} type="submit" disabled={saving}>{saving ? "保存中…" : "保存"}</button></div></footer>
       </form>
     </div>}
+    </section>
   </main>;
 }
