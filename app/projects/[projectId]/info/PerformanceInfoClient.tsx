@@ -25,13 +25,17 @@ import {
   toggleRehearsalParticipationType,
 } from "@/lib/rehearsal-participation";
 import { useProjectAccess } from "../ProjectAccess";
+import { PerformanceExport } from "./PerformanceExport";
 import {
-  calculateEndTime,
   calculateTotalSeats,
   formatPerformanceDate,
+  formatPerformancePeriod,
   getNextStaffMemberOrder,
   moveStaffMember,
   normalizePerformanceData,
+  PERFORMANCE_CREDIT_LABELS,
+  resolvePerformanceEndTime,
+  resolvePerformancePeriod,
   resolveSeatsPerPerformance,
   sortStaffMembers,
   sortStaffRoles,
@@ -59,14 +63,6 @@ const editorLabels: Record<PerformanceSection, string> = {
   staff: "スタッフ",
   contact: "問い合わせ・公式情報",
   credits: "協賛・協力等",
-};
-
-const creditLabels: Record<CreditType, string> = {
-  support: "後援",
-  sponsor: "協賛・スポンサー",
-  cooperation: "協力",
-  grant: "助成",
-  other: "その他",
 };
 
 const standardStaffRoles = [
@@ -107,14 +103,6 @@ function positiveIntegerOrUndefined(value: string) {
 
 function externalUrl(value: string) {
   return /^https?:\/\//i.test(value) ? value : `https://${value}`;
-}
-
-function formatPeriod(project: ProjectPerformanceRecord) {
-  const start = project.showStartDate || project.startDate;
-  const end = project.showEndDate || project.endDate;
-  if (!start && !end) return "期間未設定";
-  if (start && end) return `${start} 〜 ${end}`;
-  return start || end || "期間未設定";
 }
 
 type CardProps = {
@@ -287,7 +275,7 @@ export function PerformanceInfoClient({
   project: ProjectPerformanceRecord;
   initialPeople: ProjectPerson[];
 }) {
-  const { canEdit, actor } = useProjectAccess();
+  const { canEdit, legacyAccess, actor } = useProjectAccess();
   const [data, setData] = useState<ProjectPerformanceData>(() =>
     normalizePerformanceData(project.data)
   );
@@ -304,6 +292,10 @@ export function PerformanceInfoClient({
   const [revision, setRevision] = useState(() => getProjectRevision(project.revisions, "performanceInfo"));
   const [expectedRevision, setExpectedRevision] = useState(revision);
   const [conflict, setConflict] = useState(false);
+  const [intermissionConfigured, setIntermissionConfigured] = useState(
+    typeof project.data.performanceInfo?.hasIntermission === "boolean"
+  );
+  const [ticketPricingConfigured, setTicketPricingConfigured] = useState(typeof project.data.tickets?.isPaid === "boolean");
   const [people, setPeople] = useState<ProjectPerson[]>(initialPeople);
   const [personDrafts, setPersonDrafts] = useState<Record<string, PerformancePersonDraft>>(
     () => Object.fromEntries(initialPeople.map((person) => [person.id, projectPersonToPerformanceDraft(person)]))
@@ -323,6 +315,8 @@ export function PerformanceInfoClient({
   const basic = data.performanceInfo as PerformanceInfo;
   const venue = data.venue as VenueInfo;
   const shows = data.performances ?? [];
+  const period = resolvePerformancePeriod(shows, project);
+  const periodLabel = formatPerformancePeriod(period);
   const seatsPerPerformance = resolveSeatsPerPerformance(basic, shows.length);
   const totalSeats = calculateTotalSeats(basic, shows.length);
   const tickets = data.tickets as TicketInfo;
@@ -412,6 +406,8 @@ export function PerformanceInfoClient({
 
       if (result.changed) {
         setData((current) => ({ ...current, [activeEditor]: valueToSave }));
+        if (activeEditor === "performanceInfo") setIntermissionConfigured(true);
+        if (activeEditor === "tickets") setTicketPricingConfigured(true);
         setRevision(result.revision);
         setExpectedRevision(result.revision);
         setConfiguredSections((current) => {
@@ -555,13 +551,21 @@ export function PerformanceInfoClient({
           {basic.subtitle && <p className={styles.subtitle}>{basic.subtitle}</p>}
         </div>
         <div className={styles.heroFacts}>
-          <span>{formatPeriod(project)}</span>
+          <span>{periodLabel}</span>
           <strong>{shows.length}公演</strong>
           <span>
             {basic.durationMinutes ? `${basic.durationMinutes}分` : "上演時間未設定"}
           </span>
         </div>
       </header>
+
+      {canEdit && !legacyAccess && !activeEditor && (
+        <PerformanceExport
+          data={data}
+          period={period} legacyTitle={project.legacyTitle} cast={cast} staff={staff} people={people}
+          intermissionConfigured={intermissionConfigured} ticketPricingConfigured={ticketPricingConfigured}
+        />
+      )}
 
       {savedMessage && <p className={styles.successMessage}>{savedMessage}</p>}
 
@@ -605,7 +609,7 @@ export function PerformanceInfoClient({
           onEdit={openEditor}
         >
           <dl className={styles.detailList}>
-            <div><dt>公演期間</dt><dd>{formatPeriod(project)}</dd></div>
+            <div><dt>公演期間</dt><dd>{periodLabel}</dd></div>
             <div><dt>公演回数</dt><dd>{shows.length ? `${shows.length}回` : "未入力"}</dd></div>
             <div><dt>会場名</dt><dd>{formatInformationValue(venue.name)}</dd></div>
             <div><dt>ホール・劇場名</dt><dd>{formatInformationValue(venue.hall)}</dd></div>
@@ -623,8 +627,7 @@ export function PerformanceInfoClient({
           {shows.length === 0 ? <p className={styles.empty}>公演回は未設定です</p> : (
             <div className={styles.showList}>
               {shows.map((show) => {
-                const automaticEnd = calculateEndTime(show.startTime, basic.durationMinutes);
-                const end = show.endTimeOverride || automaticEnd;
+                const end = resolvePerformanceEndTime(show, basic.durationMinutes);
                 return (
                   <div key={show.id} className={styles.showRow}>
                     <strong>{formatPerformanceDate(show.date)}</strong>
@@ -708,7 +711,7 @@ export function PerformanceInfoClient({
           {credits.length === 0 ? <p className={styles.empty}>登録なし</p> : (
             <ul className={styles.creditList}>
               {credits.map((credit) => (
-                <li key={credit.id}><span>{creditLabels[credit.type]}</span><strong>{credit.displayName || credit.name}</strong>{credit.hasLogo && <small>ロゴあり</small>}</li>
+                <li key={credit.id}><span>{PERFORMANCE_CREDIT_LABELS[credit.type]}</span><strong>{credit.displayName || credit.name}</strong>{credit.hasLogo && <small>ロゴあり</small>}</li>
               ))}
             </ul>
           )}
@@ -800,7 +803,7 @@ export function PerformanceInfoClient({
         return (
           <div className={styles.repeater}>
             {(draft.performances ?? []).map((show, index) => {
-              const autoEnd = calculateEndTime(show.startTime, draftBasic.durationMinutes);
+              const end = resolvePerformanceEndTime(show, draftBasic.durationMinutes);
               return (
                 <div className={styles.repeaterItem} key={show.id}>
                   <div className={styles.repeaterHeader}><strong>公演回 {index + 1}</strong><button onClick={() => setDraft((current) => ({ ...current, performances: (current.performances ?? []).filter((_, itemIndex) => itemIndex !== index) }))}>削除</button></div>
@@ -808,7 +811,7 @@ export function PerformanceInfoClient({
                     <Field label="日付" type="date" value={show.date} onChange={(value) => updateShow(index, { date: value })} />
                     <Field label="開場" type="time" value={show.openTime ?? ""} onChange={(value) => updateShow(index, { openTime: value })} />
                     <Field label="開演" type="time" value={show.startTime ?? ""} onChange={(value) => updateShow(index, { startTime: value })} />
-                    <div className={styles.field}><span>終演予定</span><strong className={styles.calculatedValue}>{show.endTimeOverride || autoEnd || "未計算"} <small>{show.endTimeOverride ? "手動値" : autoEnd ? "自動計算" : ""}</small></strong></div>
+                    <div className={styles.field}><span>終演予定</span><strong className={styles.calculatedValue}>{end || "未計算"} <small>{show.endTimeOverride ? "手動値" : end ? "自動計算" : ""}</small></strong></div>
                     <Field label="終演予定を手動上書き" type="time" value={show.endTimeOverride ?? ""} onChange={(value) => updateShow(index, { endTimeOverride: value })} />
                     <Field label="備考" value={show.note ?? ""} onChange={(value) => updateShow(index, { note: value })} />
                   </div>
@@ -913,7 +916,7 @@ export function PerformanceInfoClient({
               <div className={styles.repeaterItem} key={credit.id}>
                 <div className={styles.repeaterHeader}><strong>掲載情報 {index + 1}</strong><button onClick={() => setDraft((current) => ({ ...current, credits: (current.credits ?? []).filter((_, itemIndex) => itemIndex !== index) }))}>削除</button></div>
                 <div className={styles.formGrid}>
-                  <label className={styles.field}><span>種別</span><select value={credit.type} onChange={(event) => updateCredit(index, { type: event.target.value as CreditType })}>{Object.entries(creditLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+                  <label className={styles.field}><span>種別</span><select value={credit.type} onChange={(event) => updateCredit(index, { type: event.target.value as CreditType })}>{Object.entries(PERFORMANCE_CREDIT_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
                   <Field label="正式名称" value={credit.name} onChange={(value) => updateCredit(index, { name: value })} />
                   <Field label="掲載表記" value={credit.displayName ?? ""} onChange={(value) => updateCredit(index, { displayName: value })} />
                   <label className={styles.checkboxField}><input type="checkbox" checked={credit.hasLogo} onChange={(event) => updateCredit(index, { hasLogo: event.target.checked })} /><span>ロゴ素材あり</span></label>

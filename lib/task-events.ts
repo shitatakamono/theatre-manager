@@ -17,7 +17,7 @@ import {
   type ProductionTaskStatus,
   type ProductionTaskView,
 } from "./production-task-view.ts";
-import type { ProjectPerformanceData } from "./performance.ts";
+import { parsePerformanceDate, resolvePerformancePeriod, type ProjectPerformanceData } from "./performance.ts";
 import type { ProductionManagement } from "./venue-management.ts";
 import { isTaskRelatedView, type TaskRelatedView } from "./task-related-views.ts";
 
@@ -77,7 +77,7 @@ function normalizeCustomTaskData(data: CustomTaskCreateData): NormalizedCustomTa
   const title = data.title.trim();
   if (!title || title.length > 200) throw new Error("タスク名を正しく入力してください");
   const dueDate = data.dueDate?.trim() ?? "";
-  if (dueDate && !validDate(dueDate)) throw new Error("期限を正しく入力してください");
+  if (dueDate && !parsePerformanceDate(dueDate)) throw new Error("期限を正しく入力してください");
   const status = data.status ?? "not-started";
   if (!["not-started", "in-progress", "complete", "on-hold"].includes(status)) {
     throw new Error("タスクの状態が不正です");
@@ -109,29 +109,13 @@ function eventStatus(status: ProductionTaskStatus): TaskEventStatus {
   return "not_started";
 }
 
-function validDate(value: unknown): value is string {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const [year, month, day] = value.split("-").map(Number);
-  const date = new Date(Date.UTC(year, month - 1, day));
-  return date.getUTCFullYear() === year
-    && date.getUTCMonth() === month - 1
-    && date.getUTCDate() === day;
-}
-
 export function getPerformanceDateSnapshot(project: DocumentData): string | null {
-  const performanceDates = Array.isArray(project.performances)
-    ? project.performances
-      .map((performance: unknown) => (performance && typeof performance === "object"
-        ? (performance as { date?: unknown }).date
-        : null))
-      .filter(validDate)
-      .sort()
-    : [];
-  if (performanceDates[0]) return performanceDates[0];
-  for (const candidate of [project.show_start_date, project.start_date]) {
-    if (validDate(candidate)) return candidate;
-  }
-  return null;
+  return resolvePerformancePeriod(project.performances, {
+    showStartDate: project.show_start_date,
+    startDate: project.start_date,
+    showEndDate: project.show_end_date,
+    endDate: project.end_date,
+  }).start;
 }
 
 function toProjectRecord(projectId: string, project: DocumentData) {

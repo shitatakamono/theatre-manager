@@ -9,6 +9,7 @@ import { buildFutureRehearsalDays } from "@/lib/attendance-view";
 import { getProjectPeopleWithFallback, type ProjectPerson } from "@/lib/people";
 import { buildDashboardAttendanceSummary } from "@/lib/project-dashboard";
 import { hasEnteredPerformanceInformation } from "@/lib/project-navigation";
+import { parsePerformanceDate, resolvePerformancePeriod } from "@/lib/performance";
 import { getProjectRehearsals, timestampToTokyoInput, type Rehearsal } from "@/lib/rehearsals";
 import { getProjectFlyers } from "@/lib/flyer-store";
 import type { Flyer } from "@/lib/flyers";
@@ -111,19 +112,6 @@ const roadmapSections: RoadmapSection[] = [
 ];
 
 const DAY_IN_MILLISECONDS = 24 * 60 * 60 * 1000;
-
-function parseDate(value?: string): Date | null {
-  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
-
-  const [year, month, day] = value.split("-").map(Number);
-  const date = new Date(Date.UTC(year, month - 1, day));
-
-  return date.getUTCFullYear() === year &&
-    date.getUTCMonth() === month - 1 &&
-    date.getUTCDate() === day
-    ? date
-    : null;
-}
 
 function addMonths(date: Date, months: number): Date {
   const target = new Date(
@@ -261,19 +249,9 @@ export default function ProjectPage({ params }: ProjectPageProps) {
 
   const basic = project.data.performanceInfo;
   const venue = project.data.venue;
-  const performanceDates = (project.data.performances ?? [])
-    .map((performance) => parseDate(performance.date))
-    .filter((date): date is Date => date !== null)
-    .sort((a, b) => a.getTime() - b.getTime());
-  const firstDate =
-    performanceDates[0] ??
-    parseDate(project.showStartDate) ??
-    parseDate(project.startDate);
-  const lastDate =
-    performanceDates.at(-1) ??
-    parseDate(project.showEndDate) ??
-    parseDate(project.endDate) ??
-    firstDate;
+  const period = resolvePerformancePeriod(project.data.performances, project);
+  const firstDate = parsePerformanceDate(period.start);
+  const lastDate = parsePerformanceDate(period.end);
   const today = getTodayInJapan();
   const todayPosition = getTimelinePosition(firstDate, today);
   const marks = timelinePoints.map((point, index) => {
@@ -359,7 +337,7 @@ export default function ProjectPage({ params }: ProjectPageProps) {
       const warning = getTaskDeadlineWarning(task, taskToday);
       const dueDate = getTaskDueDate(task);
       const status = getTaskProgressStatus(task);
-      const duePosition = firstDate && dueDate ? getTimelinePosition(firstDate, parseDate(dueDate) ?? firstDate) : null;
+      const duePosition = firstDate && dueDate ? getTimelinePosition(firstDate, parsePerformanceDate(dueDate) ?? firstDate) : null;
       return <button type="button" className={styles.taskRow} key={task.id} onClick={() => handleTaskOpen(task)}>
         <span className={styles.taskLabel}><strong>{task.title || "名称未設定のタスク"}</strong><small>{dueDate || "期限未設定"}・{getTaskAssignee(task)}・{TASK_STATUS_LABELS[status]}</small>{warning !== "none" && <em data-warning={warning}>{TASK_WARNING_LABELS[warning]}</em>}</span>
         <span className={styles.taskTimeline}>{duePosition !== null && <i style={{ "--task-position": `${duePosition}%` } as CSSProperties} />}{marks.map((mark) => <span className={styles.gridLine} key={`${task.id}-${mark.position}`} style={{ "--mark-position": `${mark.position}%` } as CSSProperties} />)}{todayPosition !== null && <span className={styles.todayLine} />}</span>

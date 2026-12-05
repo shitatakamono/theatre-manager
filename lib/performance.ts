@@ -156,6 +156,14 @@ export type CreditType =
   | "grant"
   | "other";
 
+export const PERFORMANCE_CREDIT_LABELS: Record<CreditType, string> = {
+  support: "後援",
+  sponsor: "協賛・スポンサー",
+  cooperation: "協力",
+  grant: "助成",
+  other: "その他",
+};
+
 export type CreditInfo = {
   id: string;
   type: CreditType;
@@ -212,6 +220,39 @@ export function calculateEndTime(
   const endMinutes = totalMinutes % 60;
 
   return `${String(endHours).padStart(2, "0")}:${String(endMinutes).padStart(2, "0")}`;
+}
+
+export function resolvePerformanceEndTime(
+  show: Pick<PerformanceShow, "startTime" | "endTimeOverride">, durationMinutes?: number,
+) {
+  return show.endTimeOverride || calculateEndTime(show.startTime, durationMinutes);
+}
+
+export function parsePerformanceDate(value: unknown): Date | null {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1
+    && date.getUTCDate() === day ? date : null;
+}
+
+export function resolvePerformancePeriod(
+  performances: unknown,
+  legacy: { showStartDate?: unknown; startDate?: unknown; showEndDate?: unknown; endDate?: unknown } = {},
+): { start: string | null; end: string | null } {
+  const dates = Array.isArray(performances) ? performances.flatMap((show: unknown) => {
+    const date = show && typeof show === "object" ? (show as { date?: unknown }).date : null;
+    return typeof date === "string" && parsePerformanceDate(date) ? [date] : [];
+  }).sort() : [];
+  if (dates.length) return { start: dates[0], end: dates.at(-1)! };
+  const firstValid = (...values: unknown[]) =>
+    values.find((value): value is string => typeof value === "string" && parsePerformanceDate(value) !== null) ?? null;
+  const start = firstValid(legacy.showStartDate, legacy.startDate);
+  return { start, end: firstValid(legacy.showEndDate, legacy.endDate) ?? start };
+}
+
+export function formatPerformancePeriod({ start, end }: ReturnType<typeof resolvePerformancePeriod>) {
+  return start && end && start !== end ? `${start} 〜 ${end}` : start ?? end ?? "期間未設定";
 }
 
 export function formatPerformanceDate(date: string): string {

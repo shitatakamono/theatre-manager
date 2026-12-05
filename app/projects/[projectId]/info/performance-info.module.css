@@ -74,6 +74,38 @@
 .cardHeader h2 { font-size: 17px; font-weight: 800; letter-spacing: -.01em; }
 .editButton { min-width: 54px; min-height: 32px; border: 1px solid #c7d3ce; border-radius: 6px; background: #fff; color: #31584b; padding: 5px 12px; font-size: 11px; font-weight: 700; }
 .editButton:hover { background: #edf5f1; }
+.exportSection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  width: min(820px, 100%);
+  margin-bottom: 16px;
+  border: 1px solid #d5ddd9;
+  border-radius: 8px;
+  background: #fff;
+  padding: 12px 16px;
+  font-size: 13px;
+}
+.exportSection h2 { font-size: 15px; font-weight: 800; }
+.exportPreview { display: grid; gap: 12px; flex-basis: 100%; min-width: 0; }
+.exportWarning { padding: 8px 10px; border-radius: 4px; background: #fff6e6; color: #704815; overflow-wrap: anywhere; }
+.exportWarning ul { padding-left: 1.3em; list-style: disc; }
+.exportActions { display: flex; flex-wrap: wrap; gap: 8px; }
+.exportActions [aria-pressed="true"] { border-color: #286b55; background: #edf5f1; }
+.exportActions button:disabled { opacity: .5; cursor: not-allowed; }
+.exportText {
+  max-height: 20rem;
+  overflow: auto;
+  margin: 0;
+  border: 1px solid #d5ddd9;
+  border-radius: 4px;
+  background: #f8faf9;
+  padding: 10px 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 
 .detailList { display: grid; gap: 7px; }
 .detailList > div { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 14px; min-width: 0; }
