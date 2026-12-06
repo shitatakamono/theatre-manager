@@ -122,7 +122,7 @@ describe("external performance values", () => {
     strictEqual(source.includes("折込情報も削除されます"), true);
     strictEqual(source.includes("折込情報だけを削除"), true);
     strictEqual(source.includes("折込・受渡日時"), true);
-    strictEqual(source.includes("到着日時指定"), true);
+    strictEqual(source.includes("到着指定・補足"), true);
     strictEqual(source.includes("未定の場合は空欄"), true);
     strictEqual(source.includes("{canEdit && <div className={styles.rowActions}"), true);
     strictEqual(source.includes("canEdit && <div className={styles.headingActions}"), true);

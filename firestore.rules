@@ -361,12 +361,23 @@ service cloud.firestore {
           && value.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'));
     }
 
+    function validInsertionShipping(value) {
+      return value is map
+        && value.keys().hasOnly(['arrivalDate', 'transitDays', 'bufferDays', 'overrideDate', 'shippedDate'])
+        && value.arrivalDate is string && validExternalPerformanceDate(value.arrivalDate)
+        && value.overrideDate is string && validExternalPerformanceDate(value.overrideDate)
+        && value.shippedDate is string && validExternalPerformanceDate(value.shippedDate)
+        && value.transitDays is int && value.transitDays >= 0 && value.transitDays <= 365
+        && value.bufferDays is int && value.bufferDays >= 0 && value.bufferDays <= 365
+        && (value.overrideDate == '' || (value.arrivalDate != '' && value.overrideDate <= value.arrivalDate));
+    }
+
     function validExternalPerformanceInsertion(value) {
       return value == null
         || (value is map
           && value.keys().hasOnly([
             'method', 'dateTimeText', 'quantity', 'postalAddress',
-            'postalRecipient', 'postalArrivalText', 'note', 'status'
+            'postalRecipient', 'postalArrivalText', 'note', 'status', 'shipping'
           ])
           && value.keys().hasAll([
             'method', 'dateTimeText', 'postalAddress',
@@ -380,7 +391,8 @@ service cloud.firestore {
           && value.postalRecipient is string && value.postalRecipient.size() <= 200
           && value.postalArrivalText is string && value.postalArrivalText.size() <= 200
           && value.note is string && value.note.size() <= 2000
-          && value.status in ['before_contact', 'contacted', 'confirmed', 'completed']
+          && value.status in ['before_contact', 'contacted', 'confirmed', 'completed', 'cancelled']
+          && (!value.keys().hasAny(['shipping']) || (value.method == 'postal' && validInsertionShipping(value.shipping)))
           && (value.method == 'postal'
             || (value.postalAddress == '' && value.postalRecipient == '' && value.postalArrivalText == '')));
     }

@@ -15,6 +15,9 @@ import {
   type ExternalPerformance, type ExternalPerformanceFilter, type ExternalPerformanceInput,
   type InsertionMethod, type InsertionStatus,
 } from "@/lib/external-performances";
+import { DEFAULT_INSERTION_SHIPPING } from "@/lib/insertion-shipping";
+import { getTokyoDateString } from "@/lib/task-view";
+import { ShippingFields, ShippingSettingsPanel, ShippingSummary } from "./InsertionShipping";
 import { useProjectAccess } from "../ProjectAccess";
 import { ExternalPerformanceCsvImport } from "./ExternalPerformanceCsvImport";
 import styles from "./external-performances.module.css";
@@ -33,7 +36,7 @@ function dateRange(item: ExternalPerformance): string {
 
 export default function ExternalPerformancesPage({ params }: Props) {
   const { projectId } = use(params);
-  const { canEdit, actor } = useProjectAccess();
+  const { canEdit, actor, role } = useProjectAccess();
   const [items, setItems] = useState<ExternalPerformance[]>([]);
   const [filter, setFilter] = useState<ExternalPerformanceFilter>("all");
   const [editing, setEditing] = useState<ExternalPerformance | null>(null);
@@ -63,6 +66,17 @@ export default function ExternalPerformancesPage({ params }: Props) {
     setEditing(item); setDraft(addInsertion && !input.insertion ? { ...input, insertion: { ...EMPTY_INSERTION_INPUT } } : input);
     setError(""); setOpen(true);
   }
+  function openShipping(item: ExternalPerformance) {
+    if (!canEdit) return;
+    const input = externalPerformanceToInput(item);
+    if (!input.insertion) return;
+    setEditing(item);
+    setDraft({ ...input, insertion: { ...input.insertion,
+      shipping: { ...(input.insertion.shipping ?? DEFAULT_INSERTION_SHIPPING), shippedDate: getTokyoDateString() },
+    } });
+    setError(""); setOpen(true);
+  }
+
   function closeEditor() { if (!saving) { setOpen(false); setEditing(null); } }
 
   async function reload() {
@@ -79,7 +93,7 @@ export default function ExternalPerformancesPage({ params }: Props) {
       } else {
         await createProjectExternalPerformance(projectId, draft, actor);
       }
-      await reload(); closeEditor();
+      await reload(); setOpen(false); setEditing(null);
     } catch (caught) {
       setError(isConflictError(caught) ? "別の画面で更新されました。画面を閉じて最新情報を確認してください。" : caught instanceof Error ? caught.message : "保存できませんでした。");
     } finally { setSaving(false); }
@@ -92,7 +106,7 @@ export default function ExternalPerformancesPage({ params }: Props) {
     setSaving(true); setError("");
     try {
       await deleteProjectExternalPerformance(db, projectId, editing.id, { actor, expectedRevision: editing.revision });
-      await reload(); closeEditor();
+      await reload(); setOpen(false); setEditing(null);
     } catch (caught) {
       setError(isConflictError(caught) ? "別の画面で更新されました。最新情報を確認してください。" : "公演情報を削除できませんでした。");
     } finally { setSaving(false); }
@@ -104,7 +118,7 @@ export default function ExternalPerformancesPage({ params }: Props) {
     setSaving(true); setError("");
     try {
       await updateProjectExternalPerformance(db, projectId, editing.id, { ...externalPerformanceToInput(editing), insertion: null }, { actor, expectedRevision: editing.revision });
-      await reload(); closeEditor();
+      await reload(); setOpen(false); setEditing(null);
     } catch (caught) {
       setError(isConflictError(caught) ? "別の画面で更新されました。最新情報を確認してください。" : "折込情報を削除できませんでした。");
     } finally { setSaving(false); }
@@ -115,14 +129,15 @@ export default function ExternalPerformancesPage({ params }: Props) {
       <div><p>EXTERNAL PERFORMANCES</p><h1>他団体公演・折込</h1><span>他団体の公演情報と、チラシ折込の予定をまとめます。</span></div>
       {canEdit && <div className={styles.headingActions}><ExternalPerformanceCsvImport projectId={projectId} existing={items} onImported={reload} /><button type="button" onClick={openCreate}>＋ 公演情報を追加</button></div>}
     </header>
+    {role === "owner" && <ShippingSettingsPanel key={projectId} projectId={projectId} />}
     <nav className={styles.filters} aria-label="表示する公演の絞り込み">{FILTERS.map((item) => <button key={item.value} type="button" aria-pressed={filter === item.value} onClick={() => setFilter(item.value)}>{item.label}</button>)}</nav>
     {error && !open && <p className={styles.error} role="alert">{error}</p>}
     {loading ? <p className={styles.empty}>読み込み中…</p> : shown.length === 0 ? <p className={styles.empty}>条件に一致する公演情報はありません。</p> : <>
       <div className={styles.tableWrap}><table><thead><tr><th>団体・公演</th><th>会場</th><th>部数・方法</th><th>折込・受渡日時</th><th>状況</th><th>公演日程</th><th></th></tr></thead><tbody>{shown.map((item) => <tr key={item.id}>
-        <td><strong>{item.organizationName}</strong><span>{item.performanceName}</span></td><td>{item.venue || "―"}</td><td>{getInsertionSummary(item.insertion)}</td><td>{getInsertionDateTimeLabel(item.insertion)}</td><td><span className={styles.status} data-status={item.insertion?.status ?? "none"}>{getInsertionStatusLabel(item.insertion)}</span></td><td className={styles.performanceDates}>{dateRange(item)}</td>
+        <td><strong>{item.organizationName}</strong><span>{item.performanceName}</span></td><td>{item.venue || "―"}</td><td>{getInsertionSummary(item.insertion)}</td><td>{getInsertionDateTimeLabel(item.insertion)}</td><td><span className={styles.status} data-status={item.insertion?.status ?? "none"}>{getInsertionStatusLabel(item.insertion)}</span><ShippingSummary insertion={item.insertion} markShipped={canEdit ? () => openShipping(item) : undefined} /></td><td className={styles.performanceDates}>{dateRange(item)}</td>
         <td>{canEdit && <div className={styles.rowActions}><button type="button" onClick={() => openEdit(item)}>公演情報を編集</button><button type="button" onClick={() => openEdit(item, !item.insertion)}>{item.insertion ? "折込情報を編集" : "この公演に折込する"}</button></div>}</td>
       </tr>)}</tbody></table></div>
-      <div className={styles.cards}>{shown.map((item) => <article key={item.id}><header><div><small>{item.organizationName}</small><h2>{item.performanceName}</h2></div><span className={styles.status} data-status={item.insertion?.status ?? "none"}>{getInsertionStatusLabel(item.insertion)}</span></header><dl><div><dt>折込</dt><dd>{getInsertionSummary(item.insertion)}</dd></div><div><dt>日時</dt><dd>{getInsertionDateTimeLabel(item.insertion)}</dd></div><div><dt>会場</dt><dd>{item.venue || "―"}</dd></div><div className={styles.performanceDates}><dt>公演日</dt><dd>{dateRange(item)}</dd></div></dl>{canEdit && <div className={styles.cardActions}><button type="button" onClick={() => openEdit(item)}>公演情報を編集</button><button type="button" onClick={() => openEdit(item, !item.insertion)}>{item.insertion ? "折込情報を編集" : "この公演に折込する"}</button></div>}</article>)}</div>
+      <div className={styles.cards}>{shown.map((item) => <article key={item.id}><header><div><small>{item.organizationName}</small><h2>{item.performanceName}</h2></div><span className={styles.status} data-status={item.insertion?.status ?? "none"}>{getInsertionStatusLabel(item.insertion)}</span></header><dl><div><dt>折込</dt><dd>{getInsertionSummary(item.insertion)}</dd></div><div><dt>日時</dt><dd>{getInsertionDateTimeLabel(item.insertion)}</dd></div><div><dt>会場</dt><dd>{item.venue || "―"}</dd></div>{item.insertion?.method === "postal" && <div><dt>郵送</dt><dd><ShippingSummary insertion={item.insertion} markShipped={canEdit ? () => openShipping(item) : undefined} /></dd></div>}<div className={styles.performanceDates}><dt>公演日</dt><dd>{dateRange(item)}</dd></div></dl>{canEdit && <div className={styles.cardActions}><button type="button" onClick={() => openEdit(item)}>公演情報を編集</button><button type="button" onClick={() => openEdit(item, !item.insertion)}>{item.insertion ? "折込情報を編集" : "この公演に折込する"}</button></div>}</article>)}</div>
     </>}
 
     {open && canEdit && <div className={styles.overlay} role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) closeEditor(); }}>
@@ -145,8 +160,8 @@ export default function ExternalPerformancesPage({ params }: Props) {
             <label><span>方法</span><select value={draft.insertion.method} onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, method: event.target.value as InsertionMethod } })}>{INSERTION_METHOD_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
             <label><span>部数</span><input type="number" min={1} max={1000000} step={1} placeholder="未定の場合は空欄" value={draft.insertion.quantity} onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, quantity: event.target.value } })} /></label>
             <label><span>状況</span><select value={draft.insertion.status} onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, status: event.target.value as InsertionStatus } })}>{INSERTION_STATUS_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
-            <label className={styles.wide}><span>折込・受渡日時</span><input maxLength={200} placeholder="例：11/20 18時頃、11/20までに持込、開演前まで" value={draft.insertion.dateTimeText} onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, dateTimeText: event.target.value } })} /><small>折込作業や持込の日時を入力します。郵送の必着指定は下の「到着日時指定」へ入力してください。</small></label>
-            {draft.insertion.method === "postal" && <><label className={styles.wide}><span>郵送先住所</span><input maxLength={500} value={draft.insertion.postalAddress} onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, postalAddress: event.target.value } })} /></label><label><span>宛名</span><input maxLength={200} value={draft.insertion.postalRecipient} onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, postalRecipient: event.target.value } })} /></label><label><span>到着日時指定</span><input maxLength={200} placeholder="例：11/20必着、午前指定" value={draft.insertion.postalArrivalText} onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, postalArrivalText: event.target.value } })} /></label></>}
+            <label className={styles.wide}><span>折込・受渡日時</span><input maxLength={200} placeholder="例：11/20 18時頃、11/20までに持込、開演前まで" value={draft.insertion.dateTimeText} onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, dateTimeText: event.target.value } })} /><small>折込作業や持込の日時を入力します。郵送の必着日は下の「必着日」へ入力してください。</small></label>
+            {draft.insertion.method === "postal" && <><label className={styles.wide}><span>郵送先住所</span><input maxLength={500} value={draft.insertion.postalAddress} onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, postalAddress: event.target.value } })} /></label><label><span>宛名</span><input maxLength={200} value={draft.insertion.postalRecipient} onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, postalRecipient: event.target.value } })} /></label><label><span>到着指定・補足</span><input maxLength={200} placeholder="例：11/20必着、午前指定" value={draft.insertion.postalArrivalText} onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, postalArrivalText: event.target.value } })} /></label><ShippingFields shipping={draft.insertion.shipping} change={(shipping) => setDraft({ ...draft, insertion: { ...draft.insertion!, shipping } })} /></>}
             <label className={styles.wide}><span>折込メモ</span><textarea rows={2} maxLength={2000} value={draft.insertion.note} onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, note: event.target.value } })} /></label>
             <div className={styles.removeInsertion}>{editing?.insertion ? <button type="button" onClick={removeInsertion} disabled={saving}>折込情報だけ削除</button> : <button type="button" onClick={() => setDraft({ ...draft, insertion: null })}>折込入力を取り消す</button>}</div>
           </div>}

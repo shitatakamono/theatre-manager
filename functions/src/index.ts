@@ -40,6 +40,8 @@ import {
   runTomorrowLineRehearsalReminders,
 } from "../../lib/server/line-rehearsal-reminder";
 import { dispatchLineLinkEvent, retryDueLineLinkEvents } from "../../lib/server/line-link-events";
+import { runInsertionShippingAlerts } from "../../lib/server/insertion-shipping-alert";
+import { sendLinePushTextMessage } from "../../lib/server/line-messaging";
 import {
   recordRehearsalChangeNotificationEvent,
   retryRehearsalChangeNotifications,
@@ -337,6 +339,12 @@ export const retryRehearsalLineReminders = onSchedule(
     const [results, linkResult] = await Promise.all([
       retryDueLineRehearsalReminders(),
       retryDueLineLinkEvents(),
+      runInsertionShippingAlerts({
+        db: adminDb,
+        now: new Date(),
+        appUrl: "https://seisakuboard.geki-curry.com",
+        send: (payload) => sendLinePushTextMessage({ ...payload, accessToken: lineChannelAccessToken.value() }),
+      }).catch(() => logger.error("insertion_shipping_alert_run_failed")),
     ]);
     logger.info("line_rehearsal_reminder_retry_completed", {
       batchCount: results.length,

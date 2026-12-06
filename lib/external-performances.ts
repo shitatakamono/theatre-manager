@@ -1,4 +1,5 @@
 import type { ProjectRole } from "./auth.ts";
+import { validateInsertionShipping, type InsertionShipping } from "./insertion-shipping.ts";
 
 export const INSERTION_METHOD_OPTIONS = [
   { value: "with_work", label: "持込作業あり", shortLabel: "持込" },
@@ -11,6 +12,7 @@ export const INSERTION_STATUS_OPTIONS = [
   { value: "contacted", label: "連絡済" },
   { value: "confirmed", label: "確定" },
   { value: "completed", label: "完了" },
+  { value: "cancelled", label: "中止" },
 ] as const;
 
 export type InsertionMethod = (typeof INSERTION_METHOD_OPTIONS)[number]["value"];
@@ -26,6 +28,7 @@ export type ExternalPerformanceInsertionInput = {
   postalArrivalText: string;
   note: string;
   status: InsertionStatus;
+  shipping?: InsertionShipping;
 };
 
 export type ExternalPerformanceInput = {
@@ -112,6 +115,7 @@ export function buildExternalPerformanceValues(input: ExternalPerformanceInput):
       postalArrivalText: postal ? trimmed(input.insertion.postalArrivalText, 200, "到着指定") : "",
       note: trimmed(input.insertion.note, 2000, "折込メモ"),
       status: input.insertion.status,
+      ...(postal && input.insertion.shipping ? { shipping: validateInsertionShipping(input.insertion.shipping) } : {}),
     };
   }
   return {
@@ -148,7 +152,7 @@ export function sortExternalPerformances(items: ExternalPerformance[]): External
 
 export function filterExternalPerformances(items: ExternalPerformance[], filter: ExternalPerformanceFilter): ExternalPerformance[] {
   if (filter === "planned") return items.filter(({ insertion }) => insertion !== null);
-  if (filter === "incomplete") return items.filter(({ insertion }) => insertion !== null && insertion.status !== "completed");
+  if (filter === "incomplete") return items.filter(({ insertion }) => insertion !== null && insertion.status !== "completed" && insertion.status !== "cancelled");
   if (filter === "completed") return items.filter(({ insertion }) => insertion?.status === "completed");
   return items;
 }

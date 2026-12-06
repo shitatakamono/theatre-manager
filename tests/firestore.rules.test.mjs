@@ -833,6 +833,25 @@ describe("external performances", () => {
     }
   });
 
+  it("accepts postal shipping fields for editors and rejects direct alteration of notification settings", async () => {
+    const shipping = { arrivalDate: "2027-02-08", overrideDate: "2027-02-04", transitDays: 3, bufferDays: 1, shippedDate: "" };
+    const insertion = { method: "postal", dateTimeText: "", postalAddress: "", postalRecipient: "",
+      postalArrivalText: "午前指定", note: "", status: "cancelled", shipping };
+    const db = firestoreFor(editorUid);
+    await assertSucceeds(setDoc(externalPerformanceRef(db, "postal"), externalPerformanceData(editorUid, { insertion })));
+    for (const invalid of [{ method: "with_work" }, { shipping: { ...shipping, overrideDate: "2027-02-09" } },
+      { shipping: { ...shipping, bufferDays: -1 } }, { shipping: { ...shipping, extra: true } }]) {
+      await assertFails(setDoc(externalPerformanceRef(db, "invalid-postal"), externalPerformanceData(editorUid, { insertion: { ...insertion, ...invalid } })));
+    }
+    for (const uid of [ownerUid, editorUid, viewerUid]) {
+      const client = firestoreFor(uid);
+      const ref = doc(client, "insertionShippingAlertSettings", projectId);
+      await assertFails(getDoc(ref));
+      await assertFails(setDoc(ref, { enabled: true, recipientUids: [uid] }));
+      await assertFails(setDoc(doc(client, "lineNotificationDeliveries", "postal"), { status: "sent" }));
+    }
+  });
+
   it("keeps CSV import serialization state server-only", async () => {
     for (const db of [firestoreFor(), firestoreFor(ownerUid), firestoreFor(editorUid), firestoreFor(viewerUid)]) {
       const ref = doc(db, "projects", projectId, "externalPerformanceImportState", "current");
