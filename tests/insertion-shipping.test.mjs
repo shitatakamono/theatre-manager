@@ -45,7 +45,8 @@ test("candidate ignores nonpostal, cancelled, completed, shipped, legacy and pos
     { shipping: { ...shipping, shippedDate: "2026-12-29" } }, { shipping: undefined }]) {
     assert.equal(shippingAlertCandidate("i", { ...data, insertion: { ...data.insertion, ...patch } }, "2026-12-30", 100), null);
   }
-  assert.equal(shippingAlertCandidate("i", { ...data, updatedAt: { toMillis: () => 101 } }, "2026-12-30", 100), null);
+  assert.equal(shippingAlertCandidate("i", { ...data, updatedAt: { toMillis: () => 101 } }, "2026-12-30", 100).rank, 1);
+  assert.equal(shippingAlertCandidate("i", { ...data, createdAt: { toMillis: () => 101 } }, "2026-12-30", 100), null);
 });
 
 test("message is prioritized and falls back to counts within LINE length", () => {

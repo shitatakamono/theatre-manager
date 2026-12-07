@@ -5,13 +5,14 @@ import { getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getLineUserLinkId } from "../lib/line-account-link.ts";
 import { runInsertionShippingAlerts, shippingSettings } from "../lib/server/insertion-shipping-alert.ts";
 import { DEFAULT_INSERTION_SHIPPING } from "../lib/insertion-shipping.ts";
+import { sendLinePushTextMessage } from "../lib/server/line-messaging.ts";
 
 assert.match(process.env.FIRESTORE_EMULATOR_HOST ?? "", /^(127\.0\.0\.1|localhost):\d+$/);
 const app = initializeApp({ projectId: "seisakuboard-conflict-test" }, "shipping-alert-test");
 const db = getFirestore(app);
 const settings = db.doc("insertionShippingAlertSettings/a");
 const day = "2026-12-30";
-const at = (minute) => new Date(`${day}T09:${String(minute).padStart(2, "0")}:00+09:00`);
+const at = (minute) => new Date(Date.parse(`${day}T09:00:00+09:00`) + minute * 60_000);
 const line = `U${"a".repeat(32)}`;
 const recipients = ["linked", "unlinked", "other-project"];
 
@@ -40,6 +41,28 @@ function record(id, arrivalDate = "2027-01-03", project = "a") {
 }
 
 const run = (send, minute = 0) => runInsertionShippingAlerts({ db, send, now: at(minute), appUrl: "https://example.test" });
+const performance = (id) => db.doc(`projects/a/externalPerformances/${id}`);
+const rejectingSender = (status, received) => async (payload) => {
+  received.push(payload);
+  await sendLinePushTextMessage({ ...payload, accessToken: "PRIVATE_TOKEN",
+    fetchImpl: async () => new Response(null, { status }) });
+};
+
+async function linkRecipient(uid, lineUserId) {
+  await Promise.all([
+    db.doc(`userIntegrations/${uid}/providers/line`).set({ provider: "line", status: "linked", lineUserId }),
+    db.doc(`lineUserLinks/${getLineUserLinkId(lineUserId)}`).set({ uid, lineUserId }),
+  ]);
+}
+
+function failTransaction(number, error) {
+  let calls = 0;
+  return new Proxy(db, { get(target, key) {
+    if (key === "runTransaction") return (...args) => ++calls === number ? Promise.reject(error) : target.runTransaction(...args);
+    const value = Reflect.get(target, key, target);
+    return typeof value === "function" ? value.bind(target) : value;
+  } });
+}
 
 test("Owner settings preserve privacy, cannot select outsiders, and reject Editor and Viewer", async () => {
   const result = await shippingSettings(db, "a", "owner");
@@ -71,9 +94,12 @@ test("retry uses an identical key, recipient and body", async () => {
   await record("test");
   const received = [];
   await run(async (payload) => { received.push(payload); throw new Error("mock timeout"); });
-  await run(async (payload) => { received.push(payload); }, 10);
+  await performance("test").update({ "insertion.note": "PRIVATE_MEMO", updatedAt: Timestamp.fromDate(at(5)) });
+  const result = await run(async (payload) => { received.push(payload); }, 10);
   assert.equal(received.length, 2);
   assert.deepEqual(received[0], received[1]);
+  assert.equal(result.retryCount, 1);
+  assert.equal(result.acceptedCount, 1);
 });
 
 for (const [label, modify] of [
@@ -81,6 +107,7 @@ for (const [label, modify] of [
   ["assignee removed", () => settings.update({ recipientUids: ["unlinked"], revision: "b" })],
   ["assignee no longer a member", () => db.doc("projects/a").update({ memberUids: ["owner", "unlinked"] })],
   ["LINE unlinked", () => db.doc("userIntegrations/linked/providers/line").delete()],
+  ["LINE destination changed", () => linkRecipient("linked", `U${"b".repeat(32)}`)],
   ["deadline changed", () => db.doc("projects/a/externalPerformances/test").update({ "insertion.shipping.overrideDate": "2026-12-28" })],
   ["shipped", () => db.doc("projects/a/externalPerformances/test").update({ "insertion.shipping.shippedDate": day })],
   ["cancelled", () => db.doc("projects/a/externalPerformances/test").update({ "insertion.status": "cancelled" })],
@@ -90,8 +117,9 @@ for (const [label, modify] of [
     let attempts = 0;
     await run(async () => { attempts++; throw new Error("mock timeout"); });
     await modify();
-    await run(async () => { attempts++; }, 10);
+    const result = await run(async () => { attempts++; }, 10);
     assert.equal(attempts, 1);
+    assert.equal(result.cancelledCount, 1);
   });
 }
 
@@ -104,4 +132,127 @@ test("never backfills appointments added or enabled after the scheduled time", a
   await settings.update({ changedAt: Timestamp.fromDate(at(1)) });
   await run(async () => { attempts++; }, 20);
   assert.equal(attempts, 0);
+});
+
+for (const [label, patch] of [
+  ["ships one case", { "insertion.shipping.shippedDate": day }],
+  ["changes one deadline to another qualifying day", { "insertion.shipping.overrideDate": "2026-12-29" }],
+]) {
+  test(`confirmed HTTP 429 gets a new key for only the original cases still eligible when it ${label}`, async () => {
+    await Promise.all([record("first"), record("remaining")]);
+    const received = [];
+    const first = await run(rejectingSender(429, received));
+    assert.equal(first.failedCount, 1);
+    assert.equal(first.reasons.line_rate_limited, 1);
+    await performance("first").update(patch);
+    await record("late-case");
+    await performance("late-case").update({ createdAt: Timestamp.fromDate(at(5)) });
+    const retry = await run(async (payload) => { received.push(payload); }, 10);
+    assert.equal(retry.retryCount, 1);
+    assert.equal(retry.caseCount, 1);
+    assert.notEqual(received[0].retryKey, received[1].retryKey);
+    assert.match(received[1].text, /remaining/);
+    assert.doesNotMatch(received[1].text, /first|late-case/);
+  });
+}
+
+test("permanent HTTP 400 is recorded and not retried", async () => {
+  await record("first");
+  const received = [];
+  const initial = await run(rejectingSender(400, received));
+  assert.equal(initial.reasons.line_request_rejected, 1);
+  await run(async (payload) => { received.push(payload); }, 10);
+  assert.equal(received.length, 1);
+});
+
+test("HTTP 500 followed by HTTP 429 leaves the original key uncertain", async () => {
+  await Promise.all([record("first"), record("remaining")]);
+  const received = [];
+  const initial = await run(rejectingSender(500, received));
+  assert.equal(initial.reasons.line_server_error, 1);
+  await run(rejectingSender(429, received), 10);
+  assert.deepEqual(received[0], received[1]);
+  await performance("first").update({ "insertion.shipping.shippedDate": day });
+  const result = await run(async (payload) => { received.push(payload); }, 20);
+  assert.equal(received.length, 2);
+  assert.equal(result.reasons.changed_content_acceptance_unknown, 1);
+});
+
+test("lost LINE acknowledgement followed by 409 counts as accepted with the original key and payload", async () => {
+  await record("first");
+  const received = [];
+  const mock = async (payload) => sendLinePushTextMessage({ ...payload, accessToken: "PRIVATE_TOKEN",
+    fetchImpl: async (_url, init) => {
+      received.push({ body: init.body, key: init.headers["X-Line-Retry-Key"] });
+      if (received.length === 1) throw new Error("LINE accepted but acknowledgement was lost");
+      return new Response(null, { status: 409, headers: { "x-line-accepted-request-id": "test" } });
+    } });
+  await run(mock);
+  const result = await run(mock, 10);
+  assert.deepEqual(received[0], received[1]);
+  assert.equal(result.acceptedCount, 1);
+  assert.equal((await run(mock, 20)).duplicateSkippedCount, 1);
+  assert.equal(received.length, 2);
+});
+
+test("all original cases shipped leads to cancellation even after a clear rejection", async () => {
+  await Promise.all([record("first"), record("remaining")]);
+  const received = [];
+  await run(rejectingSender(429, received));
+  await Promise.all(["first", "remaining"].map((id) => performance(id).update({ "insertion.shipping.shippedDate": day })));
+  const result = await run(async (payload) => { received.push(payload); }, 10);
+  assert.equal(result.reasons.no_eligible_cases, 1);
+  assert.equal(received.length, 1);
+});
+
+test("claim errors are isolated across recipients and projects and summary suppresses sensitive details", async () => {
+  await linkRecipient("unlinked", `U${"b".repeat(32)}`);
+  const otherLine = `U${"c".repeat(32)}`;
+  await linkRecipient("other-project", otherLine);
+  await db.doc("insertionShippingAlertSettings/b").set({ ...((await settings.get()).data()), recipientUids: ["other-project"] });
+  await Promise.all([record("PRIVATE_MESSAGE"), record("other", "2027-01-03", "b")]);
+  const error = Object.assign(new Error("PRIVATE_TOKEN PRIVATE_POSTAL_ADDRESS"), { code: 14 });
+  const sent = [];
+  const result = await runInsertionShippingAlerts({ db: failTransaction(1, error),
+    send: async (payload) => { sent.push(payload); }, now: at(0), appUrl: "https://example.test" });
+  assert.equal(sent.length, 2);
+  assert.equal(sent.some(({ lineUserId }) => lineUserId === otherLine), true);
+  assert.equal(result.projectCount, 2);
+  assert.equal(result.processingErrorCount, 1);
+  assert.equal(result.reasons.firestore_unavailable, 1);
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE_|@example|U[a-c]{32}|https:/);
+});
+
+test("failed result persistence keeps the original lease and retry key", async () => {
+  await record("test");
+  const received = [];
+  const send = async (payload) => { received.push(payload); };
+  const result = await runInsertionShippingAlerts({ db: failTransaction(2, new Error("storage failed")),
+    send, now: at(0), appUrl: "https://example.test" });
+  assert.equal(result.acceptedCount, 1);
+  assert.equal(result.processingErrorCount, 1);
+  await run(send, 3);
+  assert.equal(received.length, 1);
+  await run(send, 10);
+  assert.equal(received.length, 2);
+  assert.deepEqual(received[0], received[1]);
+});
+
+test("retry cutoff is recorded for expired windows and exhausted attempts", async () => {
+  await record("test");
+  const received = [];
+  const send = rejectingSender(500, received);
+  await run(send);
+  await run(send, 10);
+  const result = await run(send, 20);
+  assert.equal(result.retriesExhaustedCount, 1);
+  assert.equal(result.reasons.retry_attempt_limit, 1);
+  await record("other", "2027-01-03", "b");
+  await linkRecipient("other-project", `U${"c".repeat(32)}`);
+  await db.doc("insertionShippingAlertSettings/b").set({ ...((await settings.get()).data()), recipientUids: ["other-project"] });
+  await run(send, 50);
+  const expired = await run(send, 60);
+  assert.equal(expired.retriesExhaustedCount, 1);
+  assert.equal(expired.reasons.retry_window_closed, 1);
+  assert.equal(received.length, 4);
 });

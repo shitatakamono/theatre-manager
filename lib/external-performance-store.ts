@@ -82,7 +82,11 @@ export async function updateProjectExternalPerformance(
     const changedFields = getExternalPerformanceChangedFields(current, values);
     if (changedFields.length === 0) return { changed: false, revision: current.revision };
     const revision = current.revision + 1;
-    transaction.update(recordRef, { ...values, revision, updatedAt: serverTimestamp(), updatedByUid: context.actor.uid });
+    const removesProtectedInsertion = (current.insertion?.shipping && !values.insertion?.shipping)
+      || (current.insertion?.status === "cancelled" && values.insertion?.status !== "cancelled");
+    transaction.update(recordRef, { ...values, revision, updatedAt: serverTimestamp(), updatedByUid: context.actor.uid,
+      ...(removesProtectedInsertion ? { insertionEditRevision: revision } : {}),
+    });
     transaction.set(logRef, activityPayload(context.actor, "update", changedFields));
     return { changed: true, revision };
   });

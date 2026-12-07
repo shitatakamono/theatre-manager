@@ -8,6 +8,7 @@ import {
   getProjectExternalPerformances, updateProjectExternalPerformance,
 } from "../lib/external-performance-store.ts";
 import { externalPerformanceToInput } from "../lib/external-performances.ts";
+import { DEFAULT_INSERTION_SHIPPING } from "../lib/insertion-shipping.ts";
 import { isConflictError } from "../lib/project-revisions.ts";
 
 const emulatorProjectId = "seisakuboard-conflict-test";
@@ -42,6 +43,23 @@ beforeEach(async () => {
 after(async () => { await testEnv.cleanup(); });
 
 describe("external performance transactions", () => {
+  it("lets the current editor reopen a cancellation and explicitly remove shipping information", async () => {
+    const db = firestoreFor(editorUid);
+    const insertion = {
+      method: "postal", dateTimeText: "", quantity: "", postalAddress: "", postalRecipient: "", postalArrivalText: "",
+      note: "", status: "cancelled", shipping: { ...DEFAULT_INSERTION_SHIPPING, arrivalDate: "2027-01-03" },
+    };
+    const id = await createProjectExternalPerformance(projectId, { ...base, insertion }, context(editorUid, 0).actor, db);
+    await updateProjectExternalPerformance(db, projectId, id, { ...base, insertion: { ...insertion, status: "confirmed" } }, context(editorUid, 0));
+    let snapshot = await getDoc(recordRef(db, id));
+    strictEqual(snapshot.get("insertion.shipping.arrivalDate"), "2027-01-03");
+    strictEqual(snapshot.get("insertionEditRevision"), 1);
+    await updateProjectExternalPerformance(db, projectId, id, { ...base, insertion: null }, context(editorUid, 1));
+    snapshot = await getDoc(recordRef(db, id));
+    strictEqual(snapshot.get("insertion"), null);
+    strictEqual(snapshot.get("insertionEditRevision"), 2);
+  });
+
   it("creates a candidate, adds and removes insertion details, and deletes atomically with safe logs", async () => {
     const db = firestoreFor(ownerUid);
     const id = await createProjectExternalPerformance(projectId, base, context(ownerUid, 0).actor, db);

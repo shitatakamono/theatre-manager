@@ -859,6 +859,24 @@ describe("external performances", () => {
       await assertFails(setDoc(ref, { revision: 1, updatedAt: serverTimestamp() }));
     }
   });
+
+  it("rejects old-client writes that lose shipping or cancellation while allowing explicit current-client updates", async () => {
+    const db = firestoreFor(editorUid);
+    const shipping = { arrivalDate: "2027-02-08", overrideDate: "", transitDays: 3, bufferDays: 1, shippedDate: "" };
+    const legacy = { method: "postal", dateTimeText: "", postalAddress: "", postalRecipient: "",
+      postalArrivalText: "", note: "", status: "confirmed" };
+    const ref = externalPerformanceRef(db, "mixed-client");
+    await assertSucceeds(setDoc(ref, externalPerformanceData(editorUid, { insertion: { ...legacy, status: "cancelled", shipping } })));
+    const update = (revision, fields) => updateDoc(ref, { ...fields, revision, updatedAt: serverTimestamp(), updatedByUid: editorUid });
+    await assertFails(update(1, { insertion: { ...legacy, status: "cancelled" } }));
+    await assertFails(update(1, { insertion: { ...legacy, shipping } }));
+    await assertFails(update(1, { insertion: null }));
+    await assertSucceeds(update(1, { note: "旧画面からの補足" }));
+    await assertSucceeds(update(2, { insertion: { ...legacy, shipping }, insertionEditRevision: 2 }));
+    await assertFails(update(3, { insertion: legacy }));
+    await assertFails(update(3, { insertion: legacy, insertionEditRevision: 2 }));
+    await assertSucceeds(update(3, { insertion: null, insertionEditRevision: 3 }));
+  });
 });
 
 describe("multiple flyers", () => {

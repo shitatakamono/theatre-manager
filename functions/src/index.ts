@@ -344,7 +344,11 @@ export const retryRehearsalLineReminders = onSchedule(
         now: new Date(),
         appUrl: "https://seisakuboard.geki-curry.com",
         send: (payload) => sendLinePushTextMessage({ ...payload, accessToken: lineChannelAccessToken.value() }),
-      }).catch(() => logger.error("insertion_shipping_alert_run_failed")),
+      }).then((summary) => {
+        if (!summary) return;
+        if (summary.processingErrorCount || summary.failedCount) logger.warn("insertion_shipping_alert_run_completed", summary);
+        else logger.info("insertion_shipping_alert_run_completed", summary);
+      }).catch(() => logger.error("insertion_shipping_alert_run_failed", { code: "shipping_run_failed" })),
     ]);
     logger.info("line_rehearsal_reminder_retry_completed", {
       batchCount: results.length,

@@ -2,13 +2,15 @@ import { createHash, randomUUID } from "node:crypto";
 import { FieldValue, type Firestore, type Transaction } from "firebase-admin/firestore";
 import type { ExternalPerformanceInsertion } from "../external-performances.ts";
 import { getLineUserLinkId } from "../line-account-link.ts";
-import { classifyLineReminderFailure, getTokyoDate, getTokyoDateRange } from "../line-rehearsal-reminder.ts";
+import { classifyLineReminderFailure, getTokyoDate, getTokyoDateRange, LINE_REHEARSAL_REMINDER_MAX_ATTEMPTS } from "../line-rehearsal-reminder.ts";
 import { shippingAlertMessage, shippingAlertRank, shippingDeadline, type ShippingAlertCandidate } from "../insertion-shipping.ts";
 import { LineMessagingError } from "./line-messaging.ts";
 
 const SETTINGS = "insertionShippingAlertSettings";
 const TYPE = "insertion_shipping_alert";
+const DELIVERIES = "lineNotificationDeliveries";
 const LEASE_MS = 5 * 60_000;
+const SEND_WINDOW_MS = 3_600_000;
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const validId = (value: unknown): value is string =>
   typeof value === "string" && !!value && value.length <= 128 && !/[/\s]/.test(value) && value !== "." && value !== "..";
@@ -74,78 +76,203 @@ export function shippingAlertCandidate(id: string, data: FirebaseFirestore.Docum
   const insertion = data.insertion as ExternalPerformanceInsertion | null;
   if (insertion?.method !== "postal" || !insertion.shipping || insertion.shipping.shippedDate
       || insertion.status === "cancelled" || insertion.status === "completed"
-      || (data.updatedAt?.toMillis?.() ?? data.createdAt?.toMillis?.() ?? 0) > dueAt) return null;
+      || (data.createdAt?.toMillis?.() ?? 0) > dueAt) return null;
   const deadline = shippingDeadline(insertion.shipping);
   const rank = shippingAlertRank(today, deadline);
   return rank < 0 ? null : { id, organization: data.organizationName, performance: data.performanceName,
     quantity: insertion.quantity, arrival: insertion.shipping.arrivalDate, deadline, rank };
 }
 
-export async function runInsertionShippingAlerts(input: {
+type ShippingRun = {
   db: Firestore;
   now: Date;
   appUrl: string;
   send: (payload: { lineUserId: string; text: string; retryKey: string }) => Promise<void>;
-}) {
+};
+type Delivery = {
+  status: string;
+  leaseUntil: number;
+  attemptCount: number;
+  retryKey: string;
+  acceptanceUnknown?: boolean;
+  destinationHash?: string;
+  messageHash?: string;
+  cases?: Array<{ id: string; scheduleHash: string }>;
+};
+
+const pendingStatuses = ["sending", "failed_retryable"];
+const scheduleHash = (row: ShippingAlertCandidate) => digest(JSON.stringify([row.arrival, row.deadline, row.rank]));
+
+function logReason(reasons: Record<string, number>, reason: string) {
+  reasons[reason] = (reasons[reason] ?? 0) + 1;
+}
+
+function firestoreReason(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === 4 || code === "deadline-exceeded") return "firestore_deadline_exceeded";
+  if (code === 7 || code === "permission-denied") return "firestore_permission_denied";
+  if (code === 10 || code === "aborted") return "firestore_aborted";
+  if (code === 14 || code === "unavailable") return "firestore_unavailable";
+  return "shipping_processing_error";
+}
+
+export async function runInsertionShippingAlerts(input: ShippingRun) {
   const { db, now } = input;
   const today = getTokyoDate(now);
   const dueAt = getTokyoDateRange(today).startMillis + 9 * 3_600_000;
-  if (now.getTime() < dueAt || now.getTime() >= dueAt + 3_600_000) return;
-  const enabled = await db.collection(SETTINGS).where("enabled", "==", true).get();
-  for (const projectSettings of enabled.docs) {
-    const projectId = projectSettings.id;
-    const settings = projectSettings.data() as Settings;
-    for (const uid of settings.recipientUids) {
-      await deliverShippingAlert(input, { projectId, uid, today, dueAt });
+  const elapsed = now.getTime() - dueAt;
+  if (elapsed < 0 || elapsed >= 2 * SEND_WINDOW_MS) return null;
+  const expired = elapsed >= SEND_WINDOW_MS;
+  const summary = {
+    projectCount: 0, recipientCount: 0, caseCount: 0, acceptedCount: 0, failedCount: 0,
+    retryCount: 0, cancelledCount: 0, duplicateSkippedCount: 0, retriesExhaustedCount: 0, processingErrorCount: 0,
+    reasons: {} as Record<string, number>,
+  };
+  function fail(error: unknown) {
+    summary.processingErrorCount++;
+    logReason(summary.reasons, firestoreReason(error));
+  }
+  const targets = new Map<string, Set<string>>();
+  function add(projectId: string, uid: string) {
+    if (!targets.has(projectId)) targets.set(projectId, new Set());
+    targets.get(projectId)!.add(uid);
+  }
+  // Include previously claimed jobs so disabling a project or removing a recipient closes outstanding retries.
+  const [enabled, pending] = await Promise.all([
+    expired ? null : db.collection(SETTINGS).where("enabled", "==", true).get().catch((error) => { fail(error); return null; }),
+    db.collection(DELIVERIES).where("notificationType", "==", TYPE).where("date", "==", today)
+      .get().catch((error) => { fail(error); return null; }),
+  ]);
+  for (const doc of enabled?.docs ?? []) {
+    const uids: unknown = doc.get("recipientUids");
+    if (!Array.isArray(uids) || !uids.every(validId)) {
+      summary.processingErrorCount++;
+      logReason(summary.reasons, "invalid_recipient_settings");
+      continue;
+    }
+    for (const uid of uids) add(doc.id, uid);
+  }
+  for (const doc of pending?.docs ?? []) {
+    if (pendingStatuses.includes(doc.get("status")) && validId(doc.get("projectId")) && validId(doc.get("recipientUid"))) {
+      add(doc.get("projectId"), doc.get("recipientUid"));
     }
   }
+  summary.projectCount = targets.size;
+  const cases = new Set<string>();
+  for (const [projectId, recipients] of targets) {
+    for (const uid of recipients) {
+      summary.recipientCount++;
+      try {
+        const outcome = await claimShippingAlert(input, { projectId, uid, today, dueAt, expired });
+        if (outcome.kind === "skip") {
+          if (outcome.reason === "duplicate_or_in_progress") summary.duplicateSkippedCount++;
+          if (outcome.reason) logReason(summary.reasons, outcome.reason);
+          continue;
+        }
+        if (outcome.kind === "cancel") {
+          if (outcome.reason === "retry_window_closed" || outcome.reason === "retry_attempt_limit") summary.retriesExhaustedCount++;
+          else summary.cancelledCount++;
+          logReason(summary.reasons, outcome.reason);
+          continue;
+        }
+        for (const item of outcome.cases) cases.add(JSON.stringify([projectId, item.id]));
+        if (outcome.attemptCount > 1) summary.retryCount++;
+        let status = "sent";
+        let reason = "line_accepted";
+        let acceptanceUnknown = false;
+        try {
+          await input.send(outcome.payload);
+          summary.acceptedCount++;
+        } catch (error) {
+          summary.failedCount++;
+          const lineError = error instanceof LineMessagingError ? error : null;
+          reason = lineError?.code ?? "shipping_sender_error";
+          const rejected = lineError?.code === "line_access_token_missing"
+            || (lineError?.lineStatus != null && lineError.lineStatus >= 400 && lineError.lineStatus < 500 && lineError.lineStatus !== 409);
+          // A later 429 cannot resolve an earlier timeout for the same key.
+          acceptanceUnknown = outcome.acceptanceUnknown || !rejected;
+          const failureCode = lineError?.code ?? "line_network_error";
+          status = classifyLineReminderFailure(failureCode, outcome.attemptCount);
+          logReason(summary.reasons, reason);
+          if (status === "failed_permanent" && classifyLineReminderFailure(failureCode, 1) === "failed_retryable") {
+            summary.retriesExhaustedCount++;
+            logReason(summary.reasons, "retry_attempt_limit");
+          }
+        }
+        const saved = await input.db.runTransaction(async (tx) => {
+          const latest = await tx.get(outcome.delivery);
+          if (latest.get("lease") !== outcome.lease) return false;
+          tx.update(outcome.delivery, { status, reason, acceptanceUnknown, leaseUntil: 0, updatedAt: FieldValue.serverTimestamp() });
+          return true;
+        });
+        if (!saved) logReason(summary.reasons, "delivery_lease_replaced");
+      } catch (error) {
+        fail(error);
+      }
+    }
+  }
+  summary.caseCount = cases.size;
+  return summary;
 }
 
-async function deliverShippingAlert(
-  { db, now, appUrl, send }: Parameters<typeof runInsertionShippingAlerts>[0],
-  { projectId, uid, today, dueAt }: { projectId: string; uid: string; today: string; dueAt: number },
+async function claimShippingAlert(
+  { db, now, appUrl }: ShippingRun,
+  { projectId, uid, today, dueAt, expired }: { projectId: string; uid: string; today: string; dueAt: number; expired: boolean },
 ) {
   const project = db.collection("projects").doc(projectId);
-  const delivery = db.collection("lineNotificationDeliveries").doc(digest(JSON.stringify([TYPE, projectId, uid, today])));
+  const delivery = db.collection(DELIVERIES).doc(digest(JSON.stringify([TYPE, projectId, uid, today])));
   const lease = randomUUID();
-  const claim = await db.runTransaction(async (tx) => {
-    const previous = (await tx.get(delivery)).data();
-    if (["sent", "failed_permanent", "cancelled"].includes(previous?.status)
-        || (previous?.status === "sending" && previous.leaseUntil > now.getTime())) return null;
+  return db.runTransaction(async (tx) => {
+    const previous = (await tx.get(delivery)).data() as Delivery | undefined;
+    function skip(reason?: string) { return { kind: "skip", reason } as const; }
+    function stop(reason: string, status = "cancelled") {
+      if (!previous) return skip(reason);
+      tx.update(delivery, { status, reason, lease: null, leaseUntil: 0, updatedAt: FieldValue.serverTimestamp() });
+      return { kind: "cancel", reason } as const;
+    }
+    if (previous?.status === "sent" || (previous?.status === "sending" && previous.leaseUntil > now.getTime())) {
+      return skip("duplicate_or_in_progress");
+    }
+    if (previous && !pendingStatuses.includes(previous.status)) return skip();
+    if (expired) return stop("retry_window_closed", "failed_permanent");
+    if ((previous?.attemptCount ?? 0) >= LINE_REHEARSAL_REMINDER_MAX_ATTEMPTS) return stop("retry_attempt_limit", "failed_permanent");
     const [settingsSnapshot, projectSnapshot, member] = await Promise.all([
       tx.get(db.collection(SETTINGS).doc(projectId)), tx.get(project), tx.get(project.collection("members").doc(uid)),
     ]);
     const settings = settingsSnapshot.data() as Settings | undefined;
     const projectData = projectSnapshot.data();
-    const eligible = settings?.enabled && (settings.changedAt?.toMillis() ?? Infinity) <= dueAt
-      && settings.recipientUids.includes(uid) && Array.isArray(projectData?.memberUids) && projectData.memberUids.includes(uid)
-      && ["owner", "editor", "viewer"].includes(member.get("role"));
-    const lineUserId = eligible ? await lineRecipient(db, uid, tx) : null;
-    const rows = lineUserId ? (await tx.get(project.collection("externalPerformances").where("insertion.method", "==", "postal")))
-      .docs.flatMap((doc) => shippingAlertCandidate(doc.id, doc.data(), today, dueAt) ?? []) : [];
+    if (!settings?.enabled) return stop("notifications_disabled");
+    if (!settings.recipientUids.includes(uid)) return stop("recipient_removed");
+    if ((settings.changedAt?.toMillis() ?? Infinity) > dueAt) return stop("settings_changed_after_cutoff");
+    if (!Array.isArray(projectData?.memberUids) || !projectData.memberUids.includes(uid)
+        || !["owner", "editor", "viewer"].includes(member.get("role"))) return stop("project_membership_removed");
+    const lineUserId = await lineRecipient(db, uid, tx);
+    if (!lineUserId) return stop("line_unlinked");
+    const destinationHash = digest(lineUserId);
+    if (previous && (!previous.cases || !previous.messageHash || !previous.destinationHash)) return stop("retry_snapshot_missing");
+    if (previous && previous.destinationHash !== destinationHash) return stop("line_destination_changed");
+    const candidateDocs = previous?.cases
+      ? await tx.getAll(...previous.cases.map(({ id }) => project.collection("externalPerformances").doc(id)))
+      : (await tx.get(project.collection("externalPerformances").where("insertion.method", "==", "postal"))).docs;
+    const schedules = previous?.cases && new Map(previous.cases.map(({ id, scheduleHash }) => [id, scheduleHash]));
+    const rows = candidateDocs.sort((first, second) => first.id.localeCompare(second.id, "en")).flatMap((doc) => {
+      const data = doc.data();
+      const row = data && shippingAlertCandidate(doc.id, data, today, dueAt);
+      return row && (!schedules || schedules.get(doc.id) === scheduleHash(row)) ? [row] : [];
+    });
+    if (!rows.length) return stop("no_eligible_cases");
     const link = `${appUrl.replace(/\/$/, "")}/projects/${encodeURIComponent(projectId)}/external-performances`;
-    const contents = rows.length ? shippingAlertMessage(projectData?.name || projectData?.title || "公演", link, rows) : "";
-    const fingerprint = digest(JSON.stringify([settings?.revision, lineUserId, contents, rows]));
-    if (!lineUserId || !contents || (previous && previous.fingerprint !== fingerprint)) {
-      if (previous) tx.update(delivery, { status: "cancelled", updatedAt: FieldValue.serverTimestamp() });
-      return null;
-    }
-    const retryKey = (previous?.retryKey as string | undefined) ?? randomUUID();
+    const text = shippingAlertMessage(projectData.name || projectData.title || "公演", link, rows);
+    const messageHash = digest(text);
+    const cases = rows.map((row) => ({ id: row.id, scheduleHash: scheduleHash(row) }));
+    const unchanged = previous?.messageHash === messageHash && previous?.cases?.length === cases.length;
+    // Only a recorded, explicit non-acceptance permits changing the request and issuing a new retry key.
+    const acceptanceUnknown = Boolean(previous && (previous.status === "sending" || previous.acceptanceUnknown !== false));
+    if (previous && !unchanged && acceptanceUnknown) return stop("changed_content_acceptance_unknown");
+    const retryKey = unchanged && previous ? previous.retryKey : randomUUID();
     const attemptCount = (previous?.attemptCount ?? 0) + 1;
-    tx.set(delivery, { notificationType: TYPE, projectId, recipientUid: uid, date: today, fingerprint,
-      retryKey, attemptCount, lease, status: "sending", leaseUntil: now.getTime() + LEASE_MS, updatedAt: FieldValue.serverTimestamp() });
-    return { lineUserId, text: contents, retryKey, attemptCount };
-  });
-  if (!claim) return;
-  let status: string;
-  try {
-    await send({ lineUserId: claim.lineUserId, text: claim.text, retryKey: claim.retryKey });
-    status = "sent";
-  } catch (error) {
-    status = classifyLineReminderFailure(error instanceof LineMessagingError ? error.code : "line_network_error", claim.attemptCount);
-  }
-  await db.runTransaction(async (tx) => {
-    const latest = await tx.get(delivery);
-    if (latest.get("lease") === lease) tx.update(delivery, { status, leaseUntil: 0, updatedAt: FieldValue.serverTimestamp() });
+    tx.set(delivery, { notificationType: TYPE, projectId, recipientUid: uid, date: today, cases, destinationHash, messageHash,
+      retryKey, attemptCount, acceptanceUnknown, lease, status: "sending", leaseUntil: now.getTime() + LEASE_MS, updatedAt: FieldValue.serverTimestamp() });
+    return { kind: "send", delivery, lease, payload: { lineUserId, text, retryKey }, cases, attemptCount, acceptanceUnknown } as const;
   });
 }
