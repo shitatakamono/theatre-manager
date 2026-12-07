@@ -2,13 +2,19 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { use, useEffect, useMemo, useState, type FormEvent } from "react";
+import { use, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useAuth } from "@/app/AuthProvider";
 import type { ProjectMember } from "@/lib/auth";
 import { addTask, deleteTask, getCategories, getProjectMembers, getProjectPerformanceData, getTasks, toggleTask, toCategoryMap, updateTask, type ProjectPerformanceRecord, type Task } from "@/lib/firestore";
 import { getMemberDisplayName } from "@/lib/member-invites";
-import { buildProductionTaskViews, canToggleProductionTask, type ProductionTaskView } from "@/lib/production-task-view";
-import { buildTaskCreateInput, filterAndSortTasks, formatTaskDueDate, getTaskAssignee, getTaskDeadlineWarning, getTaskDueDate, getTaskProgressStatus, getTokyoDateString, TASK_PRIORITY_LABELS, TASK_SECTION_FILTER_OPTIONS, TASK_SORT_OPTIONS, TASK_STATUS_LABELS, TASK_WARNING_LABELS, type TaskCreateInput, type TaskListFilter, type TaskSectionFilter, type TaskSortOption } from "@/lib/task-view";
+import { buildProductionTaskViews, canToggleProductionTask, toCustomProductionTask, type ProductionTaskView } from "@/lib/production-task-view";
+import {
+  buildTaskCreateInput, DEFAULT_TASK_LIST_PREFERENCES, filterAndSortTasks, formatTaskDueDate, getTaskAssignee,
+  getTaskDeadlineWarning, getTaskDueDate, getTaskProgressStatus, getTokyoDateString, hasConflictingTaskProgress,
+  hasTaskListPreferences, parseTaskListPreferences, taskFilterExclusion, TASK_PRIORITY_LABELS, TASK_PROGRESS_FILTER_OPTIONS,
+  TASK_SEARCH_MAX_LENGTH, TASK_SECTION_FILTER_OPTIONS, TASK_SORT_OPTIONS, TASK_STATUS_LABELS, TASK_WARNING_LABELS,
+  type TaskCreateInput, type TaskListFilter, type TaskListPreferences,
+} from "@/lib/task-view";
 import { TASK_RELATED_VIEW_DEFINITIONS, type TaskRelatedView } from "@/lib/task-related-views";
 import { TaskDetailDrawer } from "../TaskDetailDrawer";
 import { useProjectAccess } from "../ProjectAccess";
@@ -41,6 +47,21 @@ function taskToInput(task: Task): TaskCreateInput {
 
 export default function TasksPage({ params }: TasksPageProps) {
   const { projectId } = use(params);
+  const { profile } = useAuth();
+  const scope = JSON.stringify([projectId, profile?.uid ?? ""]);
+  return <ProjectTasks key={scope} projectId={projectId} scope={profile?.uid ? scope : null} />;
+}
+
+function savePreferences(key: string, preferences: TaskListPreferences) {
+  try {
+    if (hasTaskListPreferences(preferences)) sessionStorage.setItem(key, JSON.stringify(preferences));
+    else sessionStorage.removeItem(key);
+  } catch {
+    // Storage restrictions must not prevent filtering in the current view.
+  }
+}
+
+function ProjectTasks({ projectId, scope }: { projectId: string; scope: string | null }) {
   const router = useRouter();
   const { profile } = useAuth();
   const { canEdit, canReadMemberDirectory, actor } = useProjectAccess();
@@ -48,9 +69,14 @@ export default function TasksPage({ params }: TasksPageProps) {
   const [customTasks, setCustomTasks] = useState<Task[]>([]);
   const [flyers, setFlyers] = useState<Flyer[]>([]);
   const [members, setMembers] = useState<ProjectMember[]>([]);
-  const [filter, setFilter] = useState<TaskListFilter>("all");
-  const [sectionFilter, setSectionFilter] = useState<TaskSectionFilter>("all");
-  const [sort, setSort] = useState<TaskSortOption>("deadline-asc");
+  const [preferences, setPreferences] = useState(DEFAULT_TASK_LIST_PREFERENCES);
+  const changedPreferences = useRef<TaskListPreferences | null>(null);
+  const storageKey = useRef<string | null>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const composing = useRef(false);
+  const [compositionText, setCompositionText] = useState<string | null>(null);
+  const [savedTask, setSavedTask] = useState<{ task: ProductionTaskView; message: string } | null>(null);
   const [selectedTask, setSelectedTask] = useState<ProductionTaskView | null>(null);
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -61,6 +87,41 @@ export default function TasksPage({ params }: TasksPageProps) {
   const [taskInput, setTaskInput] = useState<TaskCreateInput>(emptyTaskInput);
   const [categoryMap, setCategoryMap] = useState<Record<string, string[]>>({});
   const today = getTokyoDateString();
+
+  useEffect(() => {
+    if (!scope) return;
+    let active = true;
+    async function restore(identityScope: string) {
+      try {
+        // Keep the raw project ID and account UID out of browser storage.
+        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identityScope));
+        if (!active) return;
+        const identity = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+        const key = `seisakuboard.task-list.v1.${identity}`;
+        storageKey.current = key;
+        if (changedPreferences.current) savePreferences(key, changedPreferences.current);
+        else setPreferences(parseTaskListPreferences(sessionStorage.getItem(key)));
+      } catch {
+        // Defaults also work without storage or Web Crypto.
+      }
+    }
+    void restore(scope);
+    return () => { active = false; };
+  }, [scope]);
+
+  function changePreferences(next: TaskListPreferences) {
+    changedPreferences.current = next;
+    setPreferences(next);
+    setSavedTask(null);
+    if (storageKey.current) savePreferences(storageKey.current, next);
+  }
+
+  function resetPreferences() {
+    composing.current = false;
+    setCompositionText(null);
+    changePreferences(DEFAULT_TASK_LIST_PREFERENCES);
+    searchInput.current?.focus();
+  }
 
   useEffect(() => {
     let active = true;
@@ -80,9 +141,12 @@ export default function TasksPage({ params }: TasksPageProps) {
 
   const tasks = useMemo(() => project ? buildProductionTaskViews(project, customTasks, flyers) : [], [customTasks, flyers, project]);
   const filtered = useMemo(
-    () => filterAndSortTasks(tasks, filter, sectionFilter, sort, profile, today),
-    [filter, profile, sectionFilter, sort, tasks, today]
+    () => filterAndSortTasks(tasks, preferences.filter, preferences.section, preferences.sort, profile, today, preferences),
+    [preferences, profile, tasks, today]
   );
+  const activeDetails = Number(preferences.section !== "all") + Number(preferences.progress !== "all") +
+    Number(preferences.sort !== DEFAULT_TASK_LIST_PREFERENCES.sort);
+  const savedTaskExclusion = savedTask ? taskFilterExclusion(preferences, profile, today)(savedTask.task) : null;
 
   async function handleToggleComplete(task: ProductionTaskView) {
     if (!canToggleProductionTask(task, canEdit) || !task.customTaskId) return;
@@ -93,6 +157,7 @@ export default function TasksPage({ params }: TasksPageProps) {
       setCustomTasks((current) => current.map((item) => item.id === task.customTaskId ? { ...item, done, status: done ? "complete" : "not-started" } : item));
       const next = { ...task, status: done ? "complete" as const : "not-started" as const };
       setSelectedTask(next);
+      setSavedTask({ task: next, message: "タスクの状態を保存しました。" });
     } finally { setSaving(false); }
   }
 
@@ -127,14 +192,16 @@ export default function TasksPage({ params }: TasksPageProps) {
     try {
       if (editingTaskId) {
         await updateTask(projectId, editingTaskId, values, actor.uid);
+        const saved = { ...values, id: editingTaskId, relatedView: values.relatedView || undefined, source: "custom" as const, done: values.status === "complete", updatedByUid: actor.uid };
         setCustomTasks((current) => current.map((item) => item.id === editingTaskId
-          ? { ...item, ...values, relatedView: values.relatedView || undefined, source: "custom", done: values.status === "complete", updatedByUid: actor.uid }
+          ? { ...item, ...saved }
           : item));
+        setSavedTask({ task: toCustomProductionTask(projectId, saved), message: "タスクを更新しました。" });
       } else {
         const id = await addTask(projectId, values, actor.uid);
-        setCustomTasks((current) => [...current, {
-          id, ...values, relatedView: values.relatedView || undefined, source: "custom", done: values.status === "complete", createdByUid: actor.uid, updatedByUid: actor.uid,
-        }]);
+        const saved = { id, ...values, relatedView: values.relatedView || undefined, source: "custom" as const, done: values.status === "complete", createdByUid: actor.uid, updatedByUid: actor.uid };
+        setCustomTasks((current) => [...current, saved]);
+        setSavedTask({ task: toCustomProductionTask(projectId, saved), message: "タスクを追加しました。" });
       }
       resetTaskForm();
     } catch { setError(editingTaskId ? "タスクを更新できませんでした。" : "タスクを追加できませんでした。"); }
@@ -149,6 +216,7 @@ export default function TasksPage({ params }: TasksPageProps) {
       await deleteTask(projectId, task.customTaskId, actor.uid);
       setCustomTasks((current) => current.filter((item) => item.id !== task.customTaskId));
       setSelectedTask(null);
+      setSavedTask(null);
     } catch { setError("タスクを削除できませんでした。"); }
     finally { setSaving(false); }
   }
@@ -177,15 +245,59 @@ export default function TasksPage({ params }: TasksPageProps) {
       <div className={styles.createActions}><button type="button" onClick={resetTaskForm}>キャンセル</button><button type="submit" disabled={creating}>{creating ? "保存中…" : editingTaskId ? "変更を保存" : "追加する"}</button></div>
     </form>}
     <div className={styles.taskControls}>
-      <nav className={styles.filters} aria-label="表示対象">{filters.map((item) => <button aria-pressed={filter === item.value} key={item.value} onClick={() => setFilter(item.value)} type="button">{item.label}</button>)}</nav>
-      <div className={styles.selectControls}>
-        <label><span>制作セクション</span><select aria-label="制作セクション" value={sectionFilter} onChange={(event) => setSectionFilter(event.target.value as TaskSectionFilter)}>{TASK_SECTION_FILTER_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
-        <label><span>並び替え</span><select aria-label="並び替え" value={sort} onChange={(event) => setSort(event.target.value as TaskSortOption)}>{TASK_SORT_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
-        <p className={styles.resultCount} aria-live="polite">{filtered.length}件</p>
+      <div className={styles.primaryControls}>
+        <label className={styles.search}>
+          <span>タスク名検索</span>
+          <input ref={searchInput} type="search" placeholder="タスク名の一部を入力" maxLength={TASK_SEARCH_MAX_LENGTH}
+            value={compositionText ?? preferences.query}
+            onCompositionStart={(event) => {
+              composing.current = true;
+              setCompositionText(event.currentTarget.value);
+            }}
+            onCompositionEnd={(event) => {
+              composing.current = false;
+              setCompositionText(null);
+              changePreferences({ ...preferences, query: event.currentTarget.value });
+            }}
+            onChange={(event) => {
+              if (composing.current) setCompositionText(event.target.value);
+              else changePreferences({ ...preferences, query: event.target.value });
+            }}
+          />
+        </label>
+        <nav className={styles.filters} aria-label="表示対象">{filters.map((item) => (
+          <button aria-pressed={preferences.filter === item.value} key={item.value} onClick={() => changePreferences({ ...preferences, filter: item.value })} type="button">{item.label}</button>
+        ))}</nav>
+      </div>
+      <div className={styles.secondaryControls}>
+        <button className={styles.detailsToggle} type="button" aria-expanded={detailsOpen} aria-controls="task-list-details"
+          onClick={() => setDetailsOpen((open) => !open)}>
+          <span className={styles.chevron} aria-hidden="true" />
+          詳細条件{activeDetails > 0 && <small>{activeDetails}件適用中</small>}
+        </button>
+        <div id="task-list-details" className={styles.selectControls} data-expanded={detailsOpen}>
+          <label><span>制作セクション</span><select value={preferences.section} onChange={(event) => changePreferences({ ...preferences, section: event.target.value as TaskListPreferences["section"] })}>{TASK_SECTION_FILTER_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
+          <label><span>進捗状況</span><select value={preferences.progress} onChange={(event) => changePreferences({ ...preferences, progress: event.target.value as TaskListPreferences["progress"] })}>{TASK_PROGRESS_FILTER_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
+          <label><span>並び替え</span><select value={preferences.sort} onChange={(event) => changePreferences({ ...preferences, sort: event.target.value as TaskListPreferences["sort"] })}>{TASK_SORT_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
+        </div>
+        <div className={styles.summary}>
+          {hasTaskListPreferences(preferences) && <button className={styles.reset} type="button" onClick={resetPreferences}>条件をリセット</button>}
+          <p className={styles.resultCount} aria-live="polite">{!loading && `表示 ${filtered.length} ／ 全 ${tasks.length} 件`}</p>
+        </div>
       </div>
     </div>
     {error && <p className={styles.error} role="alert">{error}</p>}
-    {loading ? <p className={styles.empty}>読み込み中…</p> : filtered.length === 0 ? <p className={styles.empty}>条件に一致するタスクはありません。</p> : <>
+    <div role="status" className={savedTask ? styles.saved : undefined}>
+      {savedTask && <>{savedTask.message}{savedTaskExclusion && `「${savedTaskExclusion}」の条件に一致しないため、現在の一覧には表示されません。`}</>}
+    </div>
+    {loading ? <p className={styles.empty}>読み込み中…</p> : tasks.length === 0 ? (
+      !error && <p className={styles.empty}>この公演に表示できるタスクはまだありません。</p>
+    ) : filtered.length === 0 ? <div className={styles.empty}>
+      <p>{hasConflictingTaskProgress(preferences)
+        ? "「未完了」または「期限が近い」と「完了」は同時に一致しません。どちらかの条件を変更してください。"
+        : "現在の条件に一致するタスクはありません。"}</p>
+      <button className={styles.reset} type="button" onClick={resetPreferences}>条件をリセット</button>
+    </div> : <>
       <div className={styles.tableWrap}><table><thead><tr><th>期限</th><th>タスク名</th><th>担当</th><th>状態</th></tr></thead><tbody>{filtered.map((task) => {
         const warning = getTaskDeadlineWarning(task, today); const status = getTaskProgressStatus(task);
         return <tr key={task.id} data-warning={warning} tabIndex={0} onClick={() => handleOpenTask(task)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") handleOpenTask(task); }}>

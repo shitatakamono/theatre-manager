@@ -5,7 +5,16 @@ export type TaskProgressStatus = "not-started" | "in-progress" | "complete" | "o
 export type TaskDeadlineWarning = "none" | "within14Days" | "within7Days" | "overdue";
 export type TaskListFilter = "all" | "mine" | "incomplete" | "due-soon";
 export type TaskSectionFilter = ProductionSectionSlug | "all" | "other";
-export type TaskSortOption = "deadline-asc" | "deadline-desc" | "progress";
+export type TaskProgressFilter = TaskProgressStatus | "all";
+export type TaskSortOption = "deadline-asc" | "deadline-desc" | "progress" | "section";
+export type TaskListPreferences = {
+  query: string;
+  filter: TaskListFilter;
+  section: TaskSectionFilter;
+  progress: TaskProgressFilter;
+  sort: TaskSortOption;
+};
+type TaskViewer = { uid?: string; displayName?: string } | null;
 export type { ProductionSectionSlug };
 export type TaskCreateInput = {
   title: string;
@@ -59,7 +68,45 @@ export const TASK_SORT_OPTIONS: ReadonlyArray<{ value: TaskSortOption; label: st
   { value: "deadline-asc", label: "期限が早い順" },
   { value: "deadline-desc", label: "期限が遅い順" },
   { value: "progress", label: "進捗順" },
+  { value: "section", label: "セクション順" },
 ];
+
+export const TASK_PROGRESS_FILTER_OPTIONS: ReadonlyArray<{ value: TaskProgressFilter; label: string }> = [
+  { value: "all", label: "すべて" },
+  ...(["not-started", "in-progress", "on-hold", "complete"] as const).map((value) => ({ value, label: TASK_STATUS_LABELS[value] })),
+];
+
+export const DEFAULT_TASK_LIST_PREFERENCES: Readonly<TaskListPreferences> = {
+  query: "", filter: "all", section: "all", progress: "all", sort: "deadline-asc",
+};
+export const TASK_SEARCH_MAX_LENGTH = 200;
+
+export function parseTaskListPreferences(value: string | null): Readonly<TaskListPreferences> {
+  if (!value) return DEFAULT_TASK_LIST_PREFERENCES;
+  try {
+    const saved: unknown = JSON.parse(value);
+    if (!saved || typeof saved !== "object" || Array.isArray(saved)) return DEFAULT_TASK_LIST_PREFERENCES;
+    const { query, filter, ...options } = saved as Partial<TaskListPreferences>;
+    const section = TASK_SECTION_FILTER_OPTIONS.find(({ value }) => value === options.section)?.value;
+    const progress = TASK_PROGRESS_FILTER_OPTIONS.find(({ value }) => value === options.progress)?.value;
+    const sort = TASK_SORT_OPTIONS.find(({ value }) => value === options.sort)?.value;
+    if (
+      typeof query !== "string" || query.length > TASK_SEARCH_MAX_LENGTH ||
+      (filter !== "all" && filter !== "mine" && filter !== "incomplete" && filter !== "due-soon") ||
+      !section || !progress || !sort
+    ) return DEFAULT_TASK_LIST_PREFERENCES;
+    return { query, filter, section, progress, sort };
+  } catch {
+    return DEFAULT_TASK_LIST_PREFERENCES;
+  }
+}
+
+export function hasTaskListPreferences(preferences: TaskListPreferences): boolean {
+  return Object.keys(DEFAULT_TASK_LIST_PREFERENCES).some((key) => {
+    const field = key as keyof TaskListPreferences;
+    return preferences[field] !== DEFAULT_TASK_LIST_PREFERENCES[field];
+  });
+}
 
 const DAY_IN_MILLISECONDS = 24 * 60 * 60 * 1000;
 
@@ -166,6 +213,13 @@ export function sortTasks(
 ): ProductionTaskView[] {
   if (sort === "deadline-desc") return sortTasksByDeadline(tasks, "desc");
   if (sort === "deadline-asc") return sortTasksByDeadline(tasks);
+  if (sort === "section") {
+    // Stable sort keeps deadline and input order within each roadmap section.
+    return sortTasksByDeadline(tasks).sort((left, right) =>
+      TASK_SECTION_FILTER_OPTIONS.findIndex(({ value }) => value === (left.section ?? "other")) -
+      TASK_SECTION_FILTER_OPTIONS.findIndex(({ value }) => value === (right.section ?? "other"))
+    );
+  }
 
   return tasks.map((task, index) => ({ task, index })).sort((left, right) => {
     const leftRank = progressOrder[left.task.status] ?? Number.MAX_SAFE_INTEGER;
@@ -183,7 +237,7 @@ export function sortTasks(
 function matchesTaskListFilter(
   task: ProductionTaskView,
   filter: TaskListFilter,
-  currentUser: { uid?: string; displayName?: string } | null,
+  currentUser: TaskViewer,
   today: string
 ): boolean {
   if (filter === "incomplete") return getTaskProgressStatus(task) !== "complete";
@@ -201,7 +255,7 @@ function matchesTaskListFilter(
 export function filterTasks(
   tasks: readonly ProductionTaskView[],
   filter: TaskListFilter,
-  currentUser: { uid?: string; displayName?: string } | null,
+  currentUser: TaskViewer,
   today: string
 ): ProductionTaskView[] {
   return sortTasksByDeadline(tasks.filter((task) => matchesTaskListFilter(task, filter, currentUser, today)));
@@ -212,16 +266,32 @@ export function filterAndSortTasks(
   filter: TaskListFilter,
   section: TaskSectionFilter,
   sort: TaskSortOption,
-  currentUser: { uid?: string; displayName?: string } | null,
-  today: string
+  currentUser: TaskViewer,
+  today: string,
+  { query = "", progress = "all" }: Partial<Pick<TaskListPreferences, "query" | "progress">> = {}
 ): ProductionTaskView[] {
-  const filtered = tasks.filter((task) => {
-    if (!matchesTaskListFilter(task, filter, currentUser, today)) return false;
-    if (section === "all") return true;
-    if (section === "other") return task.section === null;
-    return task.section === section;
-  });
+  const exclusion = taskFilterExclusion({ filter, section, progress, query }, currentUser, today);
+  const filtered = tasks.filter((task) => !exclusion(task));
   return sortTasks(filtered, sort);
+}
+
+export function taskFilterExclusion(
+  { filter, section, progress, query }: Omit<TaskListPreferences, "sort">,
+  currentUser: TaskViewer,
+  today: string
+) {
+  const normalizedQuery = query.normalize("NFKC").trim().toLowerCase();
+  return (task: ProductionTaskView): string | null => {
+    if (!matchesTaskListFilter(task, filter, currentUser, today)) return "表示対象";
+    if (section !== "all" && section !== (task.section ?? "other")) return "制作セクション";
+    if (progress !== "all" && task.status !== progress) return "進捗状況";
+    if (normalizedQuery && !task.title.normalize("NFKC").toLowerCase().includes(normalizedQuery)) return "タスク名検索";
+    return null;
+  };
+}
+
+export function hasConflictingTaskProgress({ filter, progress }: Pick<TaskListPreferences, "filter" | "progress">): boolean {
+  return progress === "complete" && (filter === "incomplete" || filter === "due-soon");
 }
 
 export function getTokyoDateString(now = new Date()): string {

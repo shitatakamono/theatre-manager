@@ -4,14 +4,19 @@ import { readFile } from "node:fs/promises";
 import {
   aggregateTaskWarning,
   buildTaskCreateInput,
+  DEFAULT_TASK_LIST_PREFERENCES,
   filterAndSortTasks,
   filterTasks,
   formatTaskDueDate,
   getTaskDeadlineWarning,
   getTaskProgressStatus,
   getTaskSection,
+  hasConflictingTaskProgress,
+  hasTaskListPreferences,
+  parseTaskListPreferences,
   sortTasks,
   sortTasksByDeadline,
+  taskFilterExclusion,
 } from "../lib/task-view.ts";
 import {
   buildProductionTaskViews,
@@ -53,6 +58,62 @@ const flyer = (id, values = {}) => ({
   createdByUid: "owner",
   updatedByUid: "owner",
   ...values,
+});
+
+describe("task list search and preferences", () => {
+  const today = "2026-12-08";
+  const user = { uid: "u1", displayName: "担当者" };
+  const pending = viewTask("pending", {
+    title: "チラシのＰＤＦを確認", status: "in-progress", dueDate: "2026-12-10",
+    section: "flyer", assigneeUid: "u1",
+  });
+  const complete = viewTask("complete", { ...pending, id: "complete", status: "complete" });
+
+  it("searches only the task title and ignores case, width and surrounding whitespace", () => {
+    const tasks = [pending, viewTask("note-only", { note: "チラシのPDFを確認" })];
+    for (const query of ["  ｐｄＦ　", "ﾁﾗｼ", "確認"]) {
+      deepStrictEqual(filterAndSortTasks(tasks, "all", "all", "deadline-asc", user, today, { query }), [pending]);
+    }
+    deepStrictEqual(filterAndSortTasks(tasks, "all", "all", "deadline-asc", user, today, { query: "　 " }), tasks);
+  });
+
+  it("combines target, section, title and progress without changing conflicting selections", () => {
+    const tasks = [pending, complete, viewTask("different-user", { ...pending, id: "different-user", assigneeUid: "u2" })];
+    const conditions = { ...DEFAULT_TASK_LIST_PREFERENCES, query: "PDF", progress: "in-progress", filter: "mine", section: "flyer" };
+    deepStrictEqual(filterAndSortTasks(tasks, conditions.filter, conditions.section, conditions.sort, user, today, conditions), [pending]);
+    for (const filter of ["incomplete", "due-soon"]) {
+      const conflict = { ...conditions, filter, progress: "complete" };
+      strictEqual(hasConflictingTaskProgress(conflict), true);
+      deepStrictEqual(filterAndSortTasks(tasks, conflict.filter, conflict.section, conflict.sort, user, today, conflict), []);
+    }
+    strictEqual(hasConflictingTaskProgress(conditions), false);
+    strictEqual(taskFilterExclusion(conditions, user, today)(complete), "進捗状況");
+    strictEqual(taskFilterExclusion(conditions, user, today)(pending), null);
+  });
+
+  it("sorts in roadmap section order, keeping undated tasks last in each section and stable ties", () => {
+    const sections = ["venue", "flyer", "dm", "web", "tickets", "reception", "accounting", "merchandise", null];
+    const tasks = sections.toReversed().map((section) => viewTask(String(section), { section }));
+    tasks.push(
+      viewTask("first", { section: "flyer", dueDate: "2026-12-10" }),
+      viewTask("later", { section: "flyer", dueDate: "2026-12-11" }),
+      viewTask("second", { section: "flyer", dueDate: "2026-12-10" }),
+      viewTask("other-dated", { section: null, dueDate: "2026-01-01" }),
+    );
+    deepStrictEqual(sortTasks(tasks, "section").map(({ id }) => id),
+      ["venue", "first", "second", "later", "flyer", "dm", "web", "tickets", "reception", "accounting", "merchandise", "other-dated", "null"]);
+  });
+
+  it("restores validated preferences and returns defaults for missing, malformed or retired values", () => {
+    const custom = { query: " ＰＤＦ ", filter: "mine", section: "other", progress: "on-hold", sort: "section" };
+    deepStrictEqual(parseTaskListPreferences(JSON.stringify(custom)), custom);
+    strictEqual(hasTaskListPreferences(custom), true);
+    strictEqual(hasTaskListPreferences(DEFAULT_TASK_LIST_PREFERENCES), false);
+    for (const value of [null, "{", "null", "[]", "{}", JSON.stringify({ ...custom, sort: "retired" }),
+      JSON.stringify({ ...custom, progress: "constructor" }), JSON.stringify({ ...custom, query: 7 })]) {
+      deepStrictEqual(parseTaskListPreferences(value), DEFAULT_TASK_LIST_PREFERENCES);
+    }
+  });
 });
 
 describe("production task adapter", () => {
@@ -441,14 +502,15 @@ describe("additional task UI", () => {
       readFile(new URL("../app/projects/[projectId]/tasks/page.tsx", import.meta.url), "utf8"),
       readFile(new URL("../app/projects/[projectId]/tasks/tasks.module.css", import.meta.url), "utf8"),
     ]);
-    strictEqual(page.includes("filterAndSortTasks(tasks, filter, sectionFilter, sort"), true);
-    strictEqual(page.includes('aria-label="制作セクション"'), true);
-    strictEqual(page.includes('aria-label="並び替え"'), true);
+    strictEqual(page.includes("filterAndSortTasks(tasks, preferences.filter, preferences.section, preferences.sort"), true);
+    strictEqual(page.match(/filtered\.map\(/g)?.length, 2);
+    strictEqual(page.includes('aria-controls="task-list-details"'), true);
+    strictEqual(page.includes('aria-expanded={detailsOpen}'), true);
     strictEqual(page.includes("TASK_SECTION_FILTER_OPTIONS.map"), true);
+    strictEqual(page.includes("TASK_PROGRESS_FILTER_OPTIONS.map"), true);
     strictEqual(page.includes("TASK_SORT_OPTIONS.map"), true);
-    strictEqual(page.includes("{filtered.length}件"), true);
-    strictEqual(styles.includes(".selectControls"), true);
-    strictEqual(styles.includes("grid-template-columns: 1fr 1fr"), true);
+    strictEqual(page.includes("／ 全 ${tasks.length} 件"), true);
+    strictEqual(styles.includes('.selectControls[data-expanded="false"]'), true);
   });
 
   it("loads the same flyer records on the project roadmap and task list and groups roadmap rows", async () => {
