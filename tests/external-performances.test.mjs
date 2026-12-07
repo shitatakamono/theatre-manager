@@ -4,8 +4,9 @@ import { describe, it } from "node:test";
 import {
   buildExternalPerformanceValues, filterExternalPerformances,
   getExternalPerformanceCapabilities, getExternalPerformanceChangedFields,
-  getInsertionDateTimeLabel, getInsertionStatusLabel, getInsertionSummary, sortExternalPerformances,
+  getInsertionDateTimeLabel, getInsertionStatusLabel, getInsertionSummary, isExternalPerformanceEnded, sortExternalPerformances,
 } from "../lib/external-performances.ts";
+import { getTokyoDateString } from "../lib/task-view.ts";
 
 const base = {
   organizationName: " 劇団テスト ", performanceName: " 秋公演 ", startDate: "2026-11-15", endDate: "2026-11-16",
@@ -17,6 +18,52 @@ function item(id, overrides = {}) {
 }
 
 describe("external performance values", () => {
+  it("marks a multi-day performance as ended only after its final day", () => {
+    const performance = item("range", { startDate: "2026-12-06", endDate: "2026-12-08" });
+    for (const today of ["2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08"]) {
+      strictEqual(isExternalPerformanceEnded(performance, today), false, today);
+    }
+    strictEqual(isExternalPerformanceEnded(performance, "2026-12-09"), true);
+  });
+
+  it("supports single-day records and uses the Tokyo midnight boundary", () => {
+    const date = "2026-12-07";
+    const beforeMidnight = getTokyoDateString(new Date("2026-12-07T14:59:59.999Z"));
+    const midnight = getTokyoDateString(new Date("2026-12-07T15:00:00Z"));
+    for (const dates of [{ startDate: date, endDate: "" }, { startDate: "", endDate: date }, { startDate: date, endDate: date }]) {
+      strictEqual(isExternalPerformanceEnded(dates, beforeMidnight), false);
+      strictEqual(isExternalPerformanceEnded(dates, midnight), true);
+    }
+  });
+
+  it("keeps unknown, invalid, and reversed dates out of the ended display", () => {
+    for (const dates of [
+      { startDate: "", endDate: "" },
+      { startDate: "未定", endDate: "" },
+      { startDate: "2026-12-01", endDate: "2026-12-32" },
+      { startDate: "2026-02-29", endDate: "2026-12-01" },
+      { startDate: "2026-12-03", endDate: "2026-12-01" },
+    ]) {
+      strictEqual(isExternalPerformanceEnded(dates, "2026-12-07"), false);
+    }
+  });
+
+  it("keeps performance dates independent of insertion progress and shipping", () => {
+    const today = "2026-12-07";
+    const past = item("past", { endDate: "2026-12-06" });
+    const upcoming = item("upcoming", { startDate: "2026-12-08", endDate: "" });
+    for (const status of ["completed", "contacted", "cancelled"]) {
+      for (const shippedDate of ["", "2026-12-05"]) {
+        const insertion = { method: "postal", status, shipping: { shippedDate } };
+        const ended = { ...past, insertion };
+        const scheduled = { ...upcoming, insertion };
+        strictEqual(isExternalPerformanceEnded(ended, today), true);
+        strictEqual(isExternalPerformanceEnded(scheduled, today), false);
+        strictEqual(ended.insertion.status, status);
+      }
+    }
+  });
+
   it("requires organization and performance names while keeping other fields optional", () => {
     const value = buildExternalPerformanceValues({ ...base, startDate: "", endDate: "", venue: "" });
     strictEqual(value.organizationName, "劇団テスト");

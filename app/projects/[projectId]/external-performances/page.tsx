@@ -11,7 +11,7 @@ import {
   EMPTY_EXTERNAL_PERFORMANCE_INPUT, EMPTY_INSERTION_INPUT,
   INSERTION_METHOD_OPTIONS, INSERTION_STATUS_OPTIONS,
   externalPerformanceToInput, filterExternalPerformances,
-  getInsertionDateTimeLabel, getInsertionStatusLabel, getInsertionSummary,
+  getInsertionDateTimeLabel, getInsertionStatusLabel, getInsertionSummary, isExternalPerformanceEnded,
   type ExternalPerformance, type ExternalPerformanceFilter, type ExternalPerformanceInput,
   type InsertionMethod, type InsertionStatus,
 } from "@/lib/external-performances";
@@ -32,6 +32,14 @@ function dateRange(item: ExternalPerformance): string {
   if (!item.startDate && !item.endDate) return "日程未定";
   if (!item.endDate || item.startDate === item.endDate) return item.startDate || item.endDate;
   return `${item.startDate || "未定"} 〜 ${item.endDate}`;
+}
+
+function PerformanceIdentity({ item, ended, card = false }: { item: ExternalPerformance; ended: boolean; card?: boolean }) {
+  return <div className={styles.performanceIdentity}>
+    {card ? <><small>{item.organizationName}</small><h2>{item.performanceName}</h2></>
+      : <><strong>{item.organizationName}</strong><span>{item.performanceName}</span></>}
+    {ended && <span className={styles.endedLabel}>公演終了</span>}
+  </div>;
 }
 
 export default function ExternalPerformancesPage({ params }: Props) {
@@ -56,6 +64,8 @@ export default function ExternalPerformancesPage({ params }: Props) {
   }, [projectId]);
 
   const shown = useMemo(() => filterExternalPerformances(items, filter), [filter, items]);
+  const today = getTokyoDateString();
+  const rows = shown.map((item) => ({ item, ended: isExternalPerformanceEnded(item, today) }));
 
   function openCreate() {
     setEditing(null); setDraft(EMPTY_EXTERNAL_PERFORMANCE_INPUT); setError(""); setOpen(true);
@@ -133,11 +143,11 @@ export default function ExternalPerformancesPage({ params }: Props) {
     <nav className={styles.filters} aria-label="表示する公演の絞り込み">{FILTERS.map((item) => <button key={item.value} type="button" aria-pressed={filter === item.value} onClick={() => setFilter(item.value)}>{item.label}</button>)}</nav>
     {error && !open && <p className={styles.error} role="alert">{error}</p>}
     {loading ? <p className={styles.empty}>読み込み中…</p> : shown.length === 0 ? <p className={styles.empty}>条件に一致する公演情報はありません。</p> : <>
-      <div className={styles.tableWrap}><table><thead><tr><th>団体・公演</th><th>会場</th><th>部数・方法</th><th>折込・受渡日時</th><th>状況</th><th>公演日程</th><th></th></tr></thead><tbody>{shown.map((item) => <tr key={item.id}>
-        <td><strong>{item.organizationName}</strong><span>{item.performanceName}</span></td><td>{item.venue || "―"}</td><td>{getInsertionSummary(item.insertion)}</td><td>{getInsertionDateTimeLabel(item.insertion)}</td><td><span className={styles.status} data-status={item.insertion?.status ?? "none"}>{getInsertionStatusLabel(item.insertion)}</span><ShippingSummary insertion={item.insertion} markShipped={canEdit ? () => openShipping(item) : undefined} /></td><td className={styles.performanceDates}>{dateRange(item)}</td>
+      <div className={styles.tableWrap}><table><thead><tr><th>団体・公演</th><th>会場</th><th>部数・方法</th><th>折込・受渡日時</th><th>状況</th><th>公演日程</th><th></th></tr></thead><tbody>{rows.map(({ item, ended }) => <tr key={item.id} data-performance-ended={ended || undefined}>
+        <td><PerformanceIdentity item={item} ended={ended} /></td><td>{item.venue || "―"}</td><td>{getInsertionSummary(item.insertion)}</td><td>{getInsertionDateTimeLabel(item.insertion)}</td><td><span className={styles.status} data-status={item.insertion?.status ?? "none"}>{getInsertionStatusLabel(item.insertion)}</span><ShippingSummary insertion={item.insertion} markShipped={canEdit ? () => openShipping(item) : undefined} /></td><td className={styles.performanceDates}>{dateRange(item)}</td>
         <td>{canEdit && <div className={styles.rowActions}><button type="button" onClick={() => openEdit(item)}>公演情報を編集</button><button type="button" onClick={() => openEdit(item, !item.insertion)}>{item.insertion ? "折込情報を編集" : "この公演に折込する"}</button></div>}</td>
       </tr>)}</tbody></table></div>
-      <div className={styles.cards}>{shown.map((item) => <article key={item.id}><header><div><small>{item.organizationName}</small><h2>{item.performanceName}</h2></div><span className={styles.status} data-status={item.insertion?.status ?? "none"}>{getInsertionStatusLabel(item.insertion)}</span></header><dl><div><dt>折込</dt><dd>{getInsertionSummary(item.insertion)}</dd></div><div><dt>日時</dt><dd>{getInsertionDateTimeLabel(item.insertion)}</dd></div><div><dt>会場</dt><dd>{item.venue || "―"}</dd></div>{item.insertion?.method === "postal" && <div><dt>郵送</dt><dd><ShippingSummary insertion={item.insertion} markShipped={canEdit ? () => openShipping(item) : undefined} /></dd></div>}<div className={styles.performanceDates}><dt>公演日</dt><dd>{dateRange(item)}</dd></div></dl>{canEdit && <div className={styles.cardActions}><button type="button" onClick={() => openEdit(item)}>公演情報を編集</button><button type="button" onClick={() => openEdit(item, !item.insertion)}>{item.insertion ? "折込情報を編集" : "この公演に折込する"}</button></div>}</article>)}</div>
+      <div className={styles.cards}>{rows.map(({ item, ended }) => <article key={item.id} data-performance-ended={ended || undefined}><header><PerformanceIdentity item={item} ended={ended} card /><span className={styles.status} data-status={item.insertion?.status ?? "none"}>{getInsertionStatusLabel(item.insertion)}</span></header><dl><div><dt>折込</dt><dd>{getInsertionSummary(item.insertion)}</dd></div><div><dt>日時</dt><dd>{getInsertionDateTimeLabel(item.insertion)}</dd></div><div><dt>会場</dt><dd>{item.venue || "―"}</dd></div>{item.insertion?.method === "postal" && <div><dt>郵送</dt><dd><ShippingSummary insertion={item.insertion} markShipped={canEdit ? () => openShipping(item) : undefined} /></dd></div>}<div className={styles.performanceDates}><dt>公演日</dt><dd>{dateRange(item)}</dd></div></dl>{canEdit && <div className={styles.cardActions}><button type="button" onClick={() => openEdit(item)}>公演情報を編集</button><button type="button" onClick={() => openEdit(item, !item.insertion)}>{item.insertion ? "折込情報を編集" : "この公演に折込する"}</button></div>}</article>)}</div>
     </>}
 
     {open && canEdit && <div className={styles.overlay} role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) closeEditor(); }}>

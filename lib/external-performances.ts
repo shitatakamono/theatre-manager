@@ -81,6 +81,16 @@ function validDate(value: string): boolean {
   return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 
+export function isExternalPerformanceEnded(
+  { startDate, endDate }: Pick<ExternalPerformance, "startDate" | "endDate">,
+  today: string,
+): boolean {
+  if ((startDate && !validDate(startDate)) || (endDate && !validDate(endDate))) return false;
+  if (startDate && endDate && endDate < startDate) return false;
+  const lastDate = endDate || startDate;
+  return lastDate !== "" && lastDate < today;
+}
+
 function trimmed(value: string, limit: number, label: string): string {
   const result = value.trim();
   if (result.length > limit) throw new Error(`${label}は${limit}文字以内で入力してください`);
