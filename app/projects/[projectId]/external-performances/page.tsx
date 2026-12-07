@@ -1,6 +1,6 @@
 "use client";
 
-import { use, useEffect, useMemo, useState, type FormEvent } from "react";
+import { use, useEffect, useId, useMemo, useState, type FormEvent } from "react";
 import { db } from "@/lib/firebase";
 import { isConflictError } from "@/lib/project-revisions";
 import {
@@ -10,8 +10,8 @@ import {
 import {
   EMPTY_EXTERNAL_PERFORMANCE_INPUT, EMPTY_INSERTION_INPUT,
   INSERTION_METHOD_OPTIONS, INSERTION_STATUS_OPTIONS,
-  externalPerformanceToInput, filterExternalPerformances,
-  getInsertionDateTimeLabel, getInsertionStatusLabel, getInsertionSummary, isExternalPerformanceEnded,
+  externalPerformanceToInput, groupExternalPerformances,
+  getInsertionDateTimeLabel, getInsertionStatusLabel, getInsertionSummary,
   type ExternalPerformance, type ExternalPerformanceFilter, type ExternalPerformanceInput,
   type InsertionMethod, type InsertionStatus,
 } from "@/lib/external-performances";
@@ -42,11 +42,65 @@ function PerformanceIdentity({ item, ended, card = false }: { item: ExternalPerf
   </div>;
 }
 
+function PerformanceList({ records, ended = false, canEdit, openEdit, openShipping }: {
+  records: ExternalPerformance[];
+  ended?: boolean;
+  canEdit: boolean;
+  openEdit: (item: ExternalPerformance, addInsertion?: boolean) => void;
+  openShipping: (item: ExternalPerformance) => void;
+}) {
+  function actions(item: ExternalPerformance) {
+    return <>
+      <button type="button" onClick={() => openEdit(item)}>公演情報を編集</button>
+      <button type="button" onClick={() => openEdit(item, !item.insertion)}>{item.insertion ? "折込情報を編集" : "この公演に折込する"}</button>
+    </>;
+  }
+
+  return <>
+    <div className={styles.tableWrap}>
+      <table aria-label={ended ? "終了した公演" : "未終了公演"}>
+        <colgroup><col /><col /><col /><col /><col /><col /><col /></colgroup>
+        <thead>
+          <tr><th>団体・公演</th><th>会場</th><th>部数・方法</th><th>折込・受渡日時</th><th>状況</th><th>公演日程</th><th></th></tr>
+        </thead>
+        <tbody>{records.map((item) => <tr key={item.id} data-performance-ended={ended || undefined}>
+          <td><PerformanceIdentity item={item} ended={ended} /></td>
+          <td>{item.venue || "―"}</td>
+          <td>{getInsertionSummary(item.insertion)}</td>
+          <td>{getInsertionDateTimeLabel(item.insertion)}</td>
+          <td>
+            <span className={styles.status} data-status={item.insertion?.status ?? "none"}>{getInsertionStatusLabel(item.insertion)}</span>
+            <ShippingSummary insertion={item.insertion} markShipped={canEdit ? () => openShipping(item) : undefined} />
+          </td>
+          <td className={styles.performanceDates}>{dateRange(item)}</td>
+          <td>{canEdit && <div className={styles.rowActions}>{actions(item)}</div>}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>
+    <div className={styles.cards}>{records.map((item) => <article key={item.id} data-performance-ended={ended || undefined}>
+      <header>
+        <PerformanceIdentity item={item} ended={ended} card />
+        <span className={styles.status} data-status={item.insertion?.status ?? "none"}>{getInsertionStatusLabel(item.insertion)}</span>
+      </header>
+      <dl>
+        <div><dt>折込</dt><dd>{getInsertionSummary(item.insertion)}</dd></div>
+        <div><dt>日時</dt><dd>{getInsertionDateTimeLabel(item.insertion)}</dd></div>
+        <div><dt>会場</dt><dd>{item.venue || "―"}</dd></div>
+        {item.insertion?.method === "postal" && <div><dt>郵送</dt><dd><ShippingSummary insertion={item.insertion} markShipped={canEdit ? () => openShipping(item) : undefined} /></dd></div>}
+        <div className={styles.performanceDates}><dt>公演日</dt><dd>{dateRange(item)}</dd></div>
+      </dl>
+      {canEdit && <div className={styles.cardActions}>{actions(item)}</div>}
+    </article>)}</div>
+  </>;
+}
+
 export default function ExternalPerformancesPage({ params }: Props) {
   const { projectId } = use(params);
   const { canEdit, actor, role } = useProjectAccess();
   const [items, setItems] = useState<ExternalPerformance[]>([]);
   const [filter, setFilter] = useState<ExternalPerformanceFilter>("all");
+  const [showEnded, setShowEnded] = useState(false);
+  const endedPanelId = useId();
   const [editing, setEditing] = useState<ExternalPerformance | null>(null);
   const [draft, setDraft] = useState<ExternalPerformanceInput>(EMPTY_EXTERNAL_PERFORMANCE_INPUT);
   const [open, setOpen] = useState(false);
@@ -63,9 +117,8 @@ export default function ExternalPerformancesPage({ params }: Props) {
     return () => { active = false; };
   }, [projectId]);
 
-  const shown = useMemo(() => filterExternalPerformances(items, filter), [filter, items]);
   const today = getTokyoDateString();
-  const rows = shown.map((item) => ({ item, ended: isExternalPerformanceEnded(item, today) }));
+  const { ongoing, ended, incompleteEndedCount } = useMemo(() => groupExternalPerformances(items, filter, today), [items, filter, today]);
 
   function openCreate() {
     setEditing(null); setDraft(EMPTY_EXTERNAL_PERFORMANCE_INPUT); setError(""); setOpen(true);
@@ -142,12 +195,30 @@ export default function ExternalPerformancesPage({ params }: Props) {
     {role === "owner" && <ShippingSettingsPanel key={projectId} projectId={projectId} />}
     <nav className={styles.filters} aria-label="表示する公演の絞り込み">{FILTERS.map((item) => <button key={item.value} type="button" aria-pressed={filter === item.value} onClick={() => setFilter(item.value)}>{item.label}</button>)}</nav>
     {error && !open && <p className={styles.error} role="alert">{error}</p>}
-    {loading ? <p className={styles.empty}>読み込み中…</p> : shown.length === 0 ? <p className={styles.empty}>条件に一致する公演情報はありません。</p> : <>
-      <div className={styles.tableWrap}><table><thead><tr><th>団体・公演</th><th>会場</th><th>部数・方法</th><th>折込・受渡日時</th><th>状況</th><th>公演日程</th><th></th></tr></thead><tbody>{rows.map(({ item, ended }) => <tr key={item.id} data-performance-ended={ended || undefined}>
-        <td><PerformanceIdentity item={item} ended={ended} /></td><td>{item.venue || "―"}</td><td>{getInsertionSummary(item.insertion)}</td><td>{getInsertionDateTimeLabel(item.insertion)}</td><td><span className={styles.status} data-status={item.insertion?.status ?? "none"}>{getInsertionStatusLabel(item.insertion)}</span><ShippingSummary insertion={item.insertion} markShipped={canEdit ? () => openShipping(item) : undefined} /></td><td className={styles.performanceDates}>{dateRange(item)}</td>
-        <td>{canEdit && <div className={styles.rowActions}><button type="button" onClick={() => openEdit(item)}>公演情報を編集</button><button type="button" onClick={() => openEdit(item, !item.insertion)}>{item.insertion ? "折込情報を編集" : "この公演に折込する"}</button></div>}</td>
-      </tr>)}</tbody></table></div>
-      <div className={styles.cards}>{rows.map(({ item, ended }) => <article key={item.id} data-performance-ended={ended || undefined}><header><PerformanceIdentity item={item} ended={ended} card /><span className={styles.status} data-status={item.insertion?.status ?? "none"}>{getInsertionStatusLabel(item.insertion)}</span></header><dl><div><dt>折込</dt><dd>{getInsertionSummary(item.insertion)}</dd></div><div><dt>日時</dt><dd>{getInsertionDateTimeLabel(item.insertion)}</dd></div><div><dt>会場</dt><dd>{item.venue || "―"}</dd></div>{item.insertion?.method === "postal" && <div><dt>郵送</dt><dd><ShippingSummary insertion={item.insertion} markShipped={canEdit ? () => openShipping(item) : undefined} /></dd></div>}<div className={styles.performanceDates}><dt>公演日</dt><dd>{dateRange(item)}</dd></div></dl>{canEdit && <div className={styles.cardActions}><button type="button" onClick={() => openEdit(item)}>公演情報を編集</button><button type="button" onClick={() => openEdit(item, !item.insertion)}>{item.insertion ? "折込情報を編集" : "この公演に折込する"}</button></div>}</article>)}</div>
+    {loading ? <p className={styles.empty}>読み込み中…</p> : <>
+      {ongoing.length > 0
+        ? <PerformanceList records={ongoing} canEdit={canEdit} openEdit={openEdit} openShipping={openShipping} />
+        : <p className={styles.empty}>{ended.length ? "条件に一致する未終了公演はありません。" : "条件に一致する公演情報はありません。"}</p>}
+      {ended.length > 0 && <section className={styles.endedSection}>
+        <h2 className={styles.endedHeading}>
+          <button
+            type="button"
+            className={styles.endedToggle}
+            aria-expanded={showEnded}
+            aria-controls={endedPanelId}
+            onClick={() => setShowEnded((current) => !current)}
+          >
+            <span className={styles.endedArrow} aria-hidden="true">{showEnded ? "▼" : "▶"}</span>
+            <span>
+              終了した公演（{ended.length}件）
+              {incompleteEndedCount > 0 && <span className={styles.incompleteCount}>うち折込未完了：{incompleteEndedCount}件</span>}
+            </span>
+          </button>
+        </h2>
+        <div id={endedPanelId} className={styles.endedPanel} hidden={!showEnded}>
+          {showEnded && <PerformanceList records={ended} ended canEdit={canEdit} openEdit={openEdit} openShipping={openShipping} />}
+        </div>
+      </section>}
     </>}
 
     {open && canEdit && <div className={styles.overlay} role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) closeEditor(); }}>

@@ -167,6 +167,16 @@ export function filterExternalPerformances(items: ExternalPerformance[], filter:
   return items;
 }
 
+export function groupExternalPerformances(items: ExternalPerformance[], filter: ExternalPerformanceFilter, today: string) {
+  const ongoing: ExternalPerformance[] = [];
+  const ended: ExternalPerformance[] = [];
+  for (const item of filterExternalPerformances(items, filter)) {
+    if (isExternalPerformanceEnded(item, today)) ended.push(item);
+    else ongoing.push(item);
+  }
+  return { ongoing, ended, incompleteEndedCount: filterExternalPerformances(ended, "incomplete").length };
+}
+
 export function getInsertionSummary(insertion: ExternalPerformanceInsertion | null): string {
   if (!insertion) return "―";
   const method = INSERTION_METHOD_OPTIONS.find(({ value }) => value === insertion.method)?.shortLabel ?? "";

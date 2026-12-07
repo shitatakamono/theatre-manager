@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import {
   buildExternalPerformanceValues, filterExternalPerformances,
   getExternalPerformanceCapabilities, getExternalPerformanceChangedFields,
-  getInsertionDateTimeLabel, getInsertionStatusLabel, getInsertionSummary, isExternalPerformanceEnded, sortExternalPerformances,
+  getInsertionDateTimeLabel, getInsertionStatusLabel, getInsertionSummary, groupExternalPerformances, isExternalPerformanceEnded, sortExternalPerformances,
 } from "../lib/external-performances.ts";
 import { getTokyoDateString } from "../lib/task-view.ts";
 
@@ -62,6 +62,41 @@ describe("external performance values", () => {
         strictEqual(ended.insertion.status, status);
       }
     }
+  });
+
+  it("applies all existing filters before grouping and preserves each group's input order", () => {
+    const today = "2026-12-07";
+    const insertion = { method: "postal", status: "confirmed" };
+    const records = [
+      item("ended-pending", { insertion }),
+      item("final-day", { endDate: today, insertion }),
+      item("ended-cancelled", { insertion: { ...insertion, status: "cancelled" } }),
+      item("future-complete", { startDate: "2026-12-10", endDate: "", insertion: { ...insertion, status: "completed" } }),
+      item("ended-complete", { insertion: { ...insertion, status: "completed" } }),
+      item("undated", { startDate: "", endDate: "" }),
+      item("ended-no-insertion"),
+    ];
+    const checks = [
+      ["all", ["final-day", "future-complete", "undated"], ["ended-pending", "ended-cancelled", "ended-complete", "ended-no-insertion"], 1],
+      ["planned", ["final-day", "future-complete"], ["ended-pending", "ended-cancelled", "ended-complete"], 1],
+      ["incomplete", ["final-day"], ["ended-pending"], 1],
+      ["completed", ["future-complete"], ["ended-complete"], 0],
+    ];
+    for (const [filter, ongoingIds, endedIds, count] of checks) {
+      const { ongoing, ended, incompleteEndedCount } = groupExternalPerformances(records, filter, today);
+      deepStrictEqual(ongoing.map(({ id }) => id), ongoingIds);
+      deepStrictEqual(ended.map(({ id }) => id), endedIds);
+      strictEqual(incompleteEndedCount, count);
+    }
+  });
+
+  it("updates the unfinished count from the saved insertion status independently of shipment", () => {
+    const today = "2026-12-07";
+    const shipped = item("shipped", { insertion: { method: "postal", status: "confirmed", shipping: { shippedDate: "2026-12-05" } } });
+    const completed = { ...shipped, insertion: { ...shipped.insertion, status: "completed" } };
+    deepStrictEqual(groupExternalPerformances([shipped], "incomplete", today), { ongoing: [], ended: [shipped], incompleteEndedCount: 1 });
+    deepStrictEqual(groupExternalPerformances([completed], "incomplete", today), { ongoing: [], ended: [], incompleteEndedCount: 0 });
+    deepStrictEqual(groupExternalPerformances([completed], "all", today), { ongoing: [], ended: [completed], incompleteEndedCount: 0 });
   });
 
   it("requires organization and performance names while keeping other fields optional", () => {
