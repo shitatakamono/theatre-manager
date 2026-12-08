@@ -49,15 +49,16 @@ describe("flyer variants", () => {
     ), ["パターン名", "状態", "メモ"]);
   });
 
-  it("does not affect existing flyer progress or standard production tasks", () => {
+  it("keeps variants out of standard task generation and retires the unused flyer progress calculation", () => {
     return Promise.all([
       readFile(new URL("../lib/production-progress.ts", import.meta.url), "utf8"),
       readFile(new URL("../lib/production-task-view.ts", import.meta.url), "utf8"),
     ]).then(([progressSource, taskSource]) => {
       strictEqual(progressSource.includes("flyerVariants"), false);
       strictEqual(taskSource.includes("flyerVariants"), false);
-      strictEqual(progressSource.includes("flyer.flyer?.submissionDate"), true);
+      strictEqual(progressSource.includes("getFlyerProgress"), false);
       strictEqual(taskSource.includes("buildFlyerTasks"), true);
+      strictEqual(taskSource.includes("getPrintMilestoneCompletion"), true);
     });
   });
 

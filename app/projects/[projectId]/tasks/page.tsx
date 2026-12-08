@@ -18,8 +18,7 @@ import {
 import { TASK_RELATED_VIEW_DEFINITIONS, type TaskRelatedView } from "@/lib/task-related-views";
 import { TaskDetailDrawer } from "../TaskDetailDrawer";
 import { useProjectAccess } from "../ProjectAccess";
-import { getProjectFlyers } from "@/lib/flyer-store";
-import type { Flyer } from "@/lib/flyers";
+import { ProductionTaskFlyerStatus, useProductionTaskFlyers } from "../ProductionTaskFlyers";
 import styles from "./tasks.module.css";
 
 type TasksPageProps = { params: Promise<{ projectId: string }> };
@@ -67,7 +66,7 @@ function ProjectTasks({ projectId, scope }: { projectId: string; scope: string |
   const { canEdit, canReadMemberDirectory, actor } = useProjectAccess();
   const [project, setProject] = useState<ProjectPerformanceRecord | null>(null);
   const [customTasks, setCustomTasks] = useState<Task[]>([]);
-  const [flyers, setFlyers] = useState<Flyer[]>([]);
+  const flyerLoad = useProductionTaskFlyers(projectId, actor.uid);
   const [members, setMembers] = useState<ProjectMember[]>([]);
   const [preferences, setPreferences] = useState(DEFAULT_TASK_LIST_PREFERENCES);
   const changedPreferences = useRef<TaskListPreferences | null>(null);
@@ -130,16 +129,15 @@ function ProjectTasks({ projectId, scope }: { projectId: string; scope: string |
       getTasks(projectId),
       getCategories(),
       canReadMemberDirectory ? getProjectMembers(projectId) : [],
-      getProjectFlyers(projectId).catch(() => []),
-    ]).then(([projectRecord, items, categories, projectMembers, flyerRecords]) => {
-      if (active) { setProject(projectRecord); setCustomTasks(items); setCategoryMap(toCategoryMap(categories)); setMembers(projectMembers); setFlyers(flyerRecords); }
+    ]).then(([projectRecord, items, categories, projectMembers]) => {
+      if (active) { setProject(projectRecord); setCustomTasks(items); setCategoryMap(toCategoryMap(categories)); setMembers(projectMembers); }
     })
       .catch(() => { if (active) setError("タスクを取得できませんでした。"); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [canReadMemberDirectory, projectId]);
 
-  const tasks = useMemo(() => project ? buildProductionTaskViews(project, customTasks, flyers) : [], [customTasks, flyers, project]);
+  const tasks = useMemo(() => project ? buildProductionTaskViews(project, customTasks, flyerLoad.flyers) : [], [customTasks, flyerLoad.flyers, project]);
   const filtered = useMemo(
     () => filterAndSortTasks(tasks, preferences.filter, preferences.section, preferences.sort, profile, today, preferences),
     [preferences, profile, tasks, today]
@@ -287,6 +285,7 @@ function ProjectTasks({ projectId, scope }: { projectId: string; scope: string |
       </div>
     </div>
     {error && <p className={styles.error} role="alert">{error}</p>}
+    <ProductionTaskFlyerStatus {...flyerLoad} />
     <div role="status" className={savedTask ? styles.saved : undefined}>
       {savedTask && <>{savedTask.message}{savedTaskExclusion && `「${savedTaskExclusion}」の条件に一致しないため、現在の一覧には表示されません。`}</>}
     </div>

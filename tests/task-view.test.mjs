@@ -117,6 +117,28 @@ describe("task list search and preferences", () => {
 });
 
 describe("production task adapter", () => {
+  it("completes logistics and distribution from their own flags, keeping their planned dates", () => {
+    const today = "2026-12-09";
+    const record = (done) => project({
+      venue: { meeting: {
+        loadIn: { dateTime: "2026-12-07T09:00", completed: done },
+        loadOut: { dateTime: "2026-12-08T18:00", completed: done },
+      } },
+      flyer: { distribution: { venue: true, inserts: true, distributionStartDate: "2026-12-06", started: done } },
+    });
+    const selected = (source) => buildProductionTaskViews(source, []).filter(({ id }) =>
+      ["standard:venue:meeting:load-in", "standard:venue:meeting:load-out", "standard:flyer:distribution"].includes(id));
+    for (const done of [undefined, true, false]) {
+      const tasks = selected(record(done));
+      deepStrictEqual(tasks.map(({ dueDate }) => dueDate), ["2026-12-07", "2026-12-08", "2026-12-06"]);
+      strictEqual(tasks.every((task) => task.status === (done ? "complete" : "not-started")), true);
+      strictEqual(tasks.every((task) => getTaskDeadlineWarning(task, today) === (done ? "none" : "overdue")), true);
+      strictEqual(filterAndSortTasks(tasks, "due-soon", "all", "section", null, today).length, done ? 0 : 3);
+    }
+    const moved = record(false);
+    moved.production.venue.meeting.loadIn.dateTime = "2026-12-12T09:00";
+    strictEqual(getTaskDeadlineWarning(selected(moved)[0], today), "within7Days");
+  });
   it("generates existing standard work from every production section", () => {
     const tasks = buildProductionTaskViews(project(), []);
     deepStrictEqual([...new Set(tasks.filter((task) => task.source === "standard").map((task) => task.section))], [
@@ -567,16 +589,19 @@ describe("additional task UI", () => {
   });
 
   it("loads the same flyer records on the project roadmap and task list and groups roadmap rows", async () => {
-    const [roadmap, taskList, styles] = await Promise.all([
+    const [roadmap, taskList, styles, flyerLoader] = await Promise.all([
       readFile(new URL("../app/projects/[projectId]/page.tsx", import.meta.url), "utf8"),
       readFile(new URL("../app/projects/[projectId]/tasks/page.tsx", import.meta.url), "utf8"),
       readFile(new URL("../app/projects/[projectId]/project-roadmap.module.css", import.meta.url), "utf8"),
+      readFile(new URL("../app/projects/[projectId]/ProductionTaskFlyers.tsx", import.meta.url), "utf8"),
     ]);
     for (const source of [roadmap, taskList]) {
-      strictEqual(source.includes("getProjectFlyers(projectId).catch(() => [])"), true);
+      strictEqual(source.includes("useProductionTaskFlyers(projectId, actor.uid)"), true);
+      strictEqual(source.includes("<ProductionTaskFlyerStatus {...flyerLoad}"), true);
       strictEqual(source.includes("buildProductionTaskViews(project,"), true);
       strictEqual(source.includes("task.flyerRecordId"), true);
     }
+    strictEqual(flyerLoader.includes('getProjectFlyers(projectId, undefined, "server")'), true);
     strictEqual(roadmap.includes("groupFlyerRoadmapTasks"), true);
     strictEqual(roadmap.includes("個別チラシ"), true);
     strictEqual(styles.includes(".flyerTaskGroups"), true);

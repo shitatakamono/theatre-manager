@@ -1,0 +1,30 @@
+.status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin: 8px 0;
+  color: #50645b;
+  font-size: 12px;
+}
+.status[data-status="error"] {
+  border: 1px solid #e5c196;
+  border-radius: 8px;
+  background: #fff7e9;
+  color: #754619;
+  padding: 6px 12px;
+}
+.status button {
+  min-height: 44px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  padding: 0 5px;
+  color: #286c55;
+  font: inherit;
+  font-weight: 800;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.status button:focus-visible { outline: 2px solid #286c55; }
+.status button:disabled { cursor: wait; opacity: .65; }

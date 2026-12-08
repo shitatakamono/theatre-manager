@@ -31,6 +31,7 @@ export type FlyerManagement = {
   };
   distribution?: {
     distributionStartDate?: string;
+    started?: boolean;
     venue?: boolean;
     facilities?: boolean;
     inserts?: boolean;

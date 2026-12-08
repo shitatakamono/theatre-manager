@@ -140,8 +140,8 @@ function buildVenueTasks(project: ProjectPerformanceRecord): ProductionTaskView[
       dueDate: validDate(venue.meeting?.plannedDate),
       note: text(venue.meeting?.note),
     }),
-    standardTask(project.id, "venue", "meeting:load-in", "搬入", { dueDate: dateFromDateTime(venue.meeting?.loadIn?.dateTime), note: text(venue.meeting?.loadIn?.note) }),
-    standardTask(project.id, "venue", "meeting:load-out", "搬出", { dueDate: dateFromDateTime(venue.meeting?.loadOut?.dateTime), note: text(venue.meeting?.loadOut?.note) }),
+    standardTask(project.id, "venue", "meeting:load-in", "搬入", { status: booleanStatus(venue.meeting?.loadIn?.completed), dueDate: dateFromDateTime(venue.meeting?.loadIn?.dateTime), note: text(venue.meeting?.loadIn?.note) }),
+    standardTask(project.id, "venue", "meeting:load-out", "搬出", { status: booleanStatus(venue.meeting?.loadOut?.completed), dueDate: dateFromDateTime(venue.meeting?.loadOut?.dateTime), note: text(venue.meeting?.loadOut?.note) }),
     displayInSection(
       standardTask(project.id, "venue", "meeting:merchandise", "物販販売許可申請", { status: applicationStatus(venue.meeting?.merchandiseApplication) }),
       "merchandise"
@@ -210,6 +210,7 @@ function buildFlyerTasks(project: ProjectPerformanceRecord, projectFlyers: reado
     }), groupType: "common" });
   }
   tasks.push({ ...standardTask(project.id, "flyer", "distribution", "配布開始日", {
+    status: booleanStatus(flyer.distribution?.started),
     dueDate: validDate(flyer.distribution?.distributionStartDate),
     note: text(flyer.distribution?.note),
   }), groupType: "common" });

@@ -1,5 +1,5 @@
 import {
-  collection, deleteField, doc, getDocs, limit, query, runTransaction, serverTimestamp, where,
+  collection, deleteField, doc, getDocs, getDocsFromServer, limit, query, runTransaction, serverTimestamp, where,
   type Firestore,
 } from "firebase/firestore";
 import { getActivityActorName, type ActivityActor } from "./activity.ts";
@@ -132,9 +132,10 @@ async function createWithActivity(
   return flyerRef.id;
 }
 
-export async function getProjectFlyers(projectId: string, firestore?: Firestore): Promise<Flyer[]> {
+export async function getProjectFlyers(projectId: string, firestore?: Firestore, source: "default" | "server" = "default"): Promise<Flyer[]> {
   const database = await resolveFirestore(firestore);
-  const snapshot = await getDocs(collection(database, "projects", projectId, "flyers"));
+  const ref = collection(database, "projects", projectId, "flyers");
+  const snapshot = await (source === "server" ? getDocsFromServer(ref) : getDocs(ref));
   return sortFlyers(snapshot.docs.map(mapFlyer));
 }
 

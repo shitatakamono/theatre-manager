@@ -387,10 +387,17 @@ function CheckBox({ label, checked, onChange }: { label: string; checked?: boole
 }
 
 function LogisticsFields({ title, value, onChange }: { title: string; value?: VenueLogistics; onChange: (patch: Partial<VenueLogistics>) => void }) {
-  return <fieldset className={`${styles.formGrid} ${styles.fullField} ${styles.subForm}`}><legend>{title}</legend><Field label="日時" type="datetime-local" value={value?.dateTime ?? ""} onChange={(next) => onChange({ dateTime: next })} /><Field label="車種" value={value?.vehicleType ?? ""} onChange={(next) => onChange({ vehicleType: next })} /><Field label="台数" type="number" min={0} value={value?.vehicleCount ?? ""} onChange={(next) => onChange({ vehicleCount: numberOrUndefined(next) })} /><TextareaField label="備考" value={value?.note ?? ""} onChange={(next) => onChange({ note: next })} /></fieldset>;
+  return <fieldset className={`${styles.formGrid} ${styles.fullField} ${styles.subForm}`}>
+    <legend>{title}</legend>
+    <CheckBox label={`${title}完了`} checked={value?.completed === true} onChange={(completed) => onChange({ completed })} />
+    <Field label="予定日時" type="datetime-local" value={value?.dateTime ?? ""} onChange={(dateTime) => onChange({ dateTime })} />
+    <Field label="車種" value={value?.vehicleType ?? ""} onChange={(vehicleType) => onChange({ vehicleType })} />
+    <Field label="台数" type="number" min={0} value={value?.vehicleCount ?? ""} onChange={(next) => onChange({ vehicleCount: numberOrUndefined(next) })} />
+    <TextareaField label="備考" value={value?.note ?? ""} onChange={(note) => onChange({ note })} />
+  </fieldset>;
 }
 
 function formatLogistics(value?: VenueLogistics): string {
-  if (!value || (!value.dateTime && !value.vehicleType && value.vehicleCount === undefined && !value.note)) return "未設定";
-  return [formatDateTime(value.dateTime), value.vehicleType, value.vehicleCount === undefined ? "" : `${value.vehicleCount}台`, value.note].filter(Boolean).join(" / ");
+  return [value?.completed === true ? "完了" : "未完了", value?.dateTime ? `予定 ${formatDateTime(value.dateTime)}` : "予定未設定",
+    value?.vehicleType, value?.vehicleCount === undefined ? "" : `${value.vehicleCount}台`, value?.note].filter(Boolean).join(" / ");
 }

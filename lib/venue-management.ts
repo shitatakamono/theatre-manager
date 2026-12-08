@@ -34,6 +34,7 @@ export type AdjustmentStatus = "not-started" | "adjusting" | "confirmed";
 export type ReductionStatus = "not-applicable" | "not-applied" | "applied" | "approved" | "rejected";
 
 export type VenueLogistics = {
+  completed?: boolean;
   dateTime?: string;
   vehicleType?: string;
   vehicleCount?: number;

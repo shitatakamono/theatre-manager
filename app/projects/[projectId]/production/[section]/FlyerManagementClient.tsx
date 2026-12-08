@@ -84,7 +84,11 @@ export function FlyerManagementClient({ project, management }: { project: Projec
           <Link className={styles.materialLink} href={`/projects/${project.id}/assets`}>登録済みの共有資料を見る →</Link>
         </ManagementSection>
         <ManagementSection id="distribution" title={labels.distribution} block="distribution" onEdit={editor.open}>
-          <DetailList items={[{ label: "配布開始日", value: displayValue(editor.data.distribution?.distributionStartDate) }]} />
+          <DetailList items={[
+            { label: "配布開始予定日", value: displayValue(editor.data.distribution?.distributionStartDate) },
+            { label: "配布開始状況", value: editor.data.distribution?.started === true ? "開始済み" : "未開始" },
+          ]} />
+          <p className={styles.description}>配布先（計画）</p>
           <CheckList items={[
             { label: "会場", complete: editor.data.distribution?.venue },
             { label: "施設", complete: editor.data.distribution?.facilities },
@@ -130,7 +134,18 @@ export function FlyerManagementClient({ project, management }: { project: Projec
       }
       case "distribution": {
         const value = editor.draft.distribution ?? {};
-        return <div className={styles.formGrid}><Field label="配布開始日" type="date" value={value.distributionStartDate ?? ""} onChange={(next) => patch("distribution", { distributionStartDate: next })} />{(["venue", "facilities", "inserts", "dm", "performers"] as const).map((key) => <CheckboxField key={key} label={{ venue: "会場", facilities: "施設", inserts: "折込", dm: "DM", performers: "出演者配布" }[key]} checked={value[key] ?? false} onChange={(checked) => patch("distribution", { [key]: checked })} />)}<TextareaField label="その他" value={value.other ?? ""} onChange={(next) => patch("distribution", { other: next })} /><TextareaField label="備考" value={value.note ?? ""} onChange={(next) => patch("distribution", { note: next })} /></div>;
+        return <div className={styles.formGrid}>
+          <Field label="配布開始予定日" type="date" value={value.distributionStartDate ?? ""} onChange={(next) => patch("distribution", { distributionStartDate: next })} />
+          <CheckboxField label="配布を開始した" checked={value.started === true} onChange={(started) => patch("distribution", { started })} />
+          <fieldset className={`${styles.formGrid} ${styles.fullField} ${styles.subForm}`}>
+            <legend>配布先（計画）</legend>
+            {(["venue", "facilities", "inserts", "dm", "performers"] as const).map((key) => <CheckboxField key={key}
+              label={{ venue: "会場", facilities: "施設", inserts: "折込", dm: "DM", performers: "出演者配布" }[key]}
+              checked={value[key] ?? false} onChange={(checked) => patch("distribution", { [key]: checked })} />)}
+          </fieldset>
+          <TextareaField label="その他" value={value.other ?? ""} onChange={(next) => patch("distribution", { other: next })} />
+          <TextareaField label="備考" value={value.note ?? ""} onChange={(next) => patch("distribution", { note: next })} />
+        </div>;
       }
       default:
         return null;

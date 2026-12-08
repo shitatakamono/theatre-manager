@@ -1,13 +1,11 @@
 import type { PerformanceShow } from "./performance";
 import {
   normalizeAccounting,
-  normalizeFlyer,
   normalizeReception,
   normalizeTickets,
   normalizeWeb,
   type AccountingManagement,
   type AccountingTaskPhase,
-  type FlyerManagement,
   type ReceptionManagement,
   type TicketManagement,
   type WebManagement,
@@ -90,33 +88,6 @@ export function getVenueProgress(data?: VenueManagement): SectionProgress {
     );
   }
 
-  return progress(items);
-}
-
-export function getFlyerProgress(data?: FlyerManagement): SectionProgress {
-  const flyer = normalizeFlyer(data);
-  const flyerEnabled = flyer.flyer?.enabled === true;
-  const posterEnabled = flyer.poster?.enabled === true;
-  if (!flyerEnabled && !posterEnabled) return progress([]);
-
-  const items: ProgressItem[] = [
-    hasText(flyer.specifications?.designer),
-    flyer.information?.informationFinalized === true,
-    flyer.information?.sponsorInfoReady === true,
-    flyer.information?.proofread === true,
-  ];
-  if (flyerEnabled) {
-    items.push(
-      hasText(flyer.flyer?.submissionDate),
-      hasText(flyer.flyer?.deliveryDate)
-    );
-  }
-  if (posterEnabled) {
-    items.push(
-      hasText(flyer.poster?.submissionDate),
-      hasText(flyer.poster?.deliveryDate)
-    );
-  }
   return progress(items);
 }
 

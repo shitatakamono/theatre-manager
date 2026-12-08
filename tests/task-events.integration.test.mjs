@@ -1,10 +1,10 @@
 import { readFile } from "node:fs/promises";
-import { rejects, strictEqual } from "node:assert/strict";
+import { deepStrictEqual, rejects, strictEqual } from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { initializeTestEnvironment } from "@firebase/rules-unit-testing";
 import { collection, doc, getDoc, getDocs, setDoc } from "firebase/firestore";
 import { getProductionActivityDefinition, getVenueActivityDefinition } from "../lib/activity.ts";
-import { runProjectRevisionTransaction } from "../lib/project-revisions.ts";
+import { isConflictError, runProjectRevisionTransaction } from "../lib/project-revisions.ts";
 import {
   buildProductionTaskTransitionEvents,
   createCustomTaskWithEvent,
@@ -13,7 +13,11 @@ import {
   updateCustomTaskWithEvent,
   withProductionBlock,
 } from "../lib/task-events.ts";
-import { toCustomProductionTask } from "../lib/production-task-view.ts";
+import { buildProductionTaskViews, toCustomProductionTask } from "../lib/production-task-view.ts";
+import { normalizeFlyer } from "../lib/production-management.ts";
+import { normalizeVenueManagement } from "../lib/venue-management.ts";
+import { getTaskDeadlineWarning } from "../lib/task-view.ts";
+import { removeUndefinedValues } from "../lib/firestore-values.ts";
 
 const emulatorProjectId = "seisakuboard-conflict-test";
 const projectId = "task-events-project";
@@ -58,6 +62,62 @@ after(async () => {
 });
 
 describe("task event writes", () => {
+  it("saves source completion, preserves dates and history, and rejects a stale legacy edit or viewer write", async () => {
+    const projectRef = (db) => doc(db, "projects", projectId);
+    const viewerDb = firestoreFor(viewerUid);
+    const read = async () => (await getDoc(projectRef(viewerDb))).data();
+    const meeting = { loadIn: { dateTime: "2026-11-13T09:00", vehicleType: "ワゴン" },
+      loadOut: { dateTime: "2026-11-16T20:00", note: "裏口" } };
+    const distribution = { distributionStartDate: "2026-11-01", venue: true };
+    const save = (section, block, input, revision, uid) => {
+      const value = removeUndefinedValues(input);
+      return runProjectRevisionTransaction({
+        firestore: firestoreFor(uid), projectId, revisionKey: section, expectedRevision: revision,
+        updates: { [`production.${section}.${block}`]: value }, nextValue: value,
+        readCurrentValue: (record) => record.production?.[section]?.[block],
+        actor: { uid, displayName: uid },
+        activity: section === "venue" ? getVenueActivityDefinition(block) : getProductionActivityDefinition(section, block),
+        buildTaskEvents: (record) => buildProductionTaskTransitionEvents({
+          projectId, beforeProject: record, afterProject: withProductionBlock(record, section, block, value), section, userUid: uid,
+        }),
+      });
+    };
+    await save("venue", "meeting", meeting, 0, ownerUid);
+    await save("flyer", "distribution", distribution, 0, ownerUid);
+    await save("venue", "meeting", { loadIn: { ...meeting.loadIn, completed: true }, loadOut: { ...meeting.loadOut, completed: true } }, 1, editorUid);
+    await save("flyer", "distribution", { ...distribution, started: true }, 1, editorUid);
+    await rejects(() => save("venue", "meeting", { ...meeting, note: "旧画面" }, 1, ownerUid), isConflictError);
+    await rejects(() => save("flyer", "distribution", { ...distribution, note: "旧画面" }, 1, ownerUid), isConflictError);
+    await rejects(() => save("flyer", "distribution", { ...distribution, started: false }, 2, viewerUid));
+
+    // The old editors normalize and spread the freshly loaded nested maps on unrelated edits.
+    const current = await read();
+    const legacyMeeting = normalizeVenueManagement(current.production.venue).meeting;
+    const legacyDistribution = normalizeFlyer(current.production.flyer).distribution;
+    await save("venue", "meeting", { ...legacyMeeting, note: "搬入経路確認" }, 2, ownerUid);
+    await save("flyer", "distribution", { ...legacyDistribution, note: "配布計画確認" }, 2, ownerUid);
+    const confirmed = await read();
+    strictEqual(confirmed.production.venue.meeting.loadIn.vehicleType, "ワゴン");
+    strictEqual(confirmed.production.venue.meeting.loadOut.note, "裏口");
+    strictEqual(confirmed.production.flyer.distribution.venue, true);
+    const ids = ["standard:venue:meeting:load-in", "standard:venue:meeting:load-out", "standard:flyer:distribution"];
+    const targets = (record) => buildProductionTaskViews({ id: projectId, data: { performances: record.performances }, production: record.production }, [])
+      .filter(({ id }) => ids.includes(id));
+    deepStrictEqual(targets(confirmed).map((task) => [task.status, task.dueDate, getTaskDeadlineWarning(task, "2026-12-01")]), [
+      ["complete", "2026-11-13", "none"], ["complete", "2026-11-16", "none"], ["complete", "2026-11-01", "none"],
+    ]);
+
+    await save("venue", "meeting", { loadIn: { ...meeting.loadIn, dateTime: "2026-12-04T09:00", completed: false }, loadOut: { ...meeting.loadOut, completed: false } }, 3, editorUid);
+    await save("flyer", "distribution", { ...distribution, started: false }, 3, editorUid);
+    deepStrictEqual(targets(await read()).map((task) => [task.status, getTaskDeadlineWarning(task, "2026-12-01")]), [
+      ["not-started", "within7Days"], ["not-started", "overdue"], ["not-started", "overdue"],
+    ]);
+    const events = (await getDocs(collection(firestoreFor(editorUid), "projects", projectId, "taskEvents"))).docs.map((entry) => entry.data());
+    strictEqual(events.length, 6);
+    for (const id of ids) {
+      deepStrictEqual(events.filter((event) => event.taskId === id).map((event) => event.eventType).sort(), ["taskCompleted", "taskReopened"]);
+    }
+  });
   it("saves independent merchandise tasks and their history with the current rules", async () => {
     const editorDb = firestoreFor(editorUid);
     const id = await createCustomTaskWithEvent(editorDb, projectId, {

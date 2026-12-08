@@ -11,8 +11,7 @@ import { buildDashboardAttendanceSummary } from "@/lib/project-dashboard";
 import { hasEnteredPerformanceInformation } from "@/lib/project-navigation";
 import { parsePerformanceDate, resolvePerformancePeriod } from "@/lib/performance";
 import { getProjectRehearsals, timestampToTokyoInput, type Rehearsal } from "@/lib/rehearsals";
-import { getProjectFlyers } from "@/lib/flyer-store";
-import type { Flyer } from "@/lib/flyers";
+import { ProductionTaskFlyerStatus, useProductionTaskFlyers } from "./ProductionTaskFlyers";
 import type { ActivityLog } from "@/lib/activity";
 import { useAuth } from "@/app/AuthProvider";
 import styles from "./project-roadmap.module.css";
@@ -31,7 +30,6 @@ type DashboardData = {
   attendance: AttendanceRecord[];
   activity: ActivityLog[];
   tasks: Task[];
-  flyers: Flyer[];
 };
 
 type RoadmapRange = {
@@ -209,6 +207,7 @@ export default function ProjectPage({ params }: ProjectPageProps) {
   const router = useRouter();
   const { profile } = useAuth();
   const { canEdit, role, actor } = useProjectAccess();
+  const flyerLoad = useProductionTaskFlyers(projectId, actor.uid);
   const [project, setProject] = useState<ProjectPerformanceRecord | null>();
   const [dashboard, setDashboard] = useState<DashboardData>();
   const [expandedSections, setExpandedSections] = useState<ProductionSectionSlug[]>([]);
@@ -227,11 +226,10 @@ export default function ProjectPage({ params }: ProjectPageProps) {
       getProjectAttendanceRecords(projectId),
       getProjectActivityLogs(projectId),
       getTasks(projectId),
-      getProjectFlyers(projectId).catch(() => []),
-    ]).then(([rehearsals, participants, attendance, activity, tasks, flyers]) => {
-      if (active) setDashboard({ upcomingRehearsals: rehearsals.upcoming, participants, attendance, activity, tasks, flyers });
+    ]).then(([rehearsals, participants, attendance, activity, tasks]) => {
+      if (active) setDashboard({ upcomingRehearsals: rehearsals.upcoming, participants, attendance, activity, tasks });
     }).catch(() => {
-      if (active) setDashboard({ upcomingRehearsals: [], participants: [], attendance: [], activity: [], tasks: [], flyers: [] });
+      if (active) setDashboard({ upcomingRehearsals: [], participants: [], attendance: [], activity: [], tasks: [] });
     });
     return () => { active = false; };
   }, [projectId]);
@@ -299,7 +297,7 @@ export default function ProjectPage({ params }: ProjectPageProps) {
   const nextRehearsal = formatNextRehearsal(dashboard?.upcomingRehearsals[0]);
   const latestActivity = dashboard?.activity[0];
   const taskToday = getTokyoDateString();
-  const productionTasks = buildProductionTaskViews(project, dashboard?.tasks ?? [], dashboard?.flyers ?? []);
+  const productionTasks = buildProductionTaskViews(project, dashboard?.tasks ?? [], flyerLoad.flyers);
   const sectionTasks = Object.fromEntries(roadmapSections.map((section) => [
     section.slug,
     sortTasksByDeadline(productionTasks.filter((task) => getTaskSection(task) === section.slug)),
@@ -410,6 +408,7 @@ export default function ProjectPage({ params }: ProjectPageProps) {
           </div>
           <Link href={`/projects/${projectId}/tasks`}>タスク一覧を開く</Link>
         </div>
+        <ProductionTaskFlyerStatus {...flyerLoad} />
 
         {(warningCounts.overdue > 0 || warningCounts.within7Days > 0 || warningCounts.within14Days > 0) && <p className={styles.warningSummary}>
           {warningCounts.overdue > 0 && <span data-warning="overdue">期限超過 {warningCounts.overdue}件</span>}
