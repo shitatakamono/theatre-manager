@@ -12,6 +12,7 @@ import {
   updateProjectFlyer,
 } from "../lib/flyer-store.ts";
 import { isConflictError } from "../lib/project-revisions.ts";
+import { buildProductionTaskViews } from "../lib/production-task-view.ts";
 
 const emulatorProjectId = "seisakuboard-conflict-test";
 const projectId = "multiple-flyers";
@@ -79,20 +80,31 @@ describe("multiple flyer transactions and rules", () => {
     const db = firestoreFor(ownerUid);
     const id = await createProjectFlyer(projectId, { name: "本番チラシ", enabled: true }, actor(ownerUid), db);
     await updateProjectFlyer(db, projectId, id, {
-      name: "本番チラシ", enabled: true, submissionDate: "2026-10-01", deliveryDate: "2026-10-05",
+      name: "本番チラシ", enabled: true, submissionPlannedDate: "2026-10-01", deliveryDate: "2026-10-05",
     }, { actor: actor(ownerUid), expectedRevision: 0 });
-    await updateProjectFlyer(db, projectId, id, {
+    const viewer = firestoreFor(viewerUid);
+    const readTasks = async () => buildProductionTaskViews(
+      { id: projectId, data: { performances: [] } }, [], await getProjectFlyers(projectId, viewer),
+    ).filter((task) => task.flyerRecordId === id);
+    deepStrictEqual((await readTasks()).map(({ status }) => status), ["complete", "complete"]);
+    strictEqual((await readTasks())[0].dueDate, "2026-10-01");
+    await updateProjectFlyer(firestoreFor(editorUid), projectId, id, {
+      name: "本番チラシ", enabled: true, submissionPlannedDate: "2026-10-02",
+    }, { actor: actor(editorUid), expectedRevision: 1 });
+    const [submission, delivery] = await readTasks();
+    deepStrictEqual([submission.status, submission.dueDate, delivery.status], ["not-started", "2026-10-02", "not-started"]);
+    await rejects(() => updateProjectFlyer(viewer, projectId, id, {
       name: "本番チラシ", enabled: true, deliveryDate: "2026-10-05",
-    }, { actor: actor(ownerUid), expectedRevision: 1 });
+    }, { actor: actor(viewerUid), expectedRevision: 2 }));
     await rejects(
       () => updateProjectFlyer(db, projectId, id, { name: "競合", enabled: true }, { actor: actor(ownerUid), expectedRevision: 0 }),
       (error) => isConflictError(error),
     );
 
     const events = (await getDocs(collection(db, "projects", projectId, "taskEvents"))).docs.map((entry) => entry.data());
-    strictEqual(events.length, 3);
+    strictEqual(events.length, 4);
     strictEqual(events.filter((event) => event.eventType === "taskCompleted").length, 2);
-    strictEqual(events.filter((event) => event.eventType === "taskReopened").length, 1);
+    strictEqual(events.filter((event) => event.eventType === "taskReopened").length, 2);
     strictEqual(events.every((event) => event.performanceDateSnapshot === "2026-11-15"), true);
     strictEqual(events.every((event) => event.taskId.startsWith(`standard:flyer:record:${id}:`)), true);
   });

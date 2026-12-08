@@ -3,6 +3,7 @@
 import type { ProjectPerformanceRecord } from "@/lib/firestore";
 import { calculateTotalSeats, formatPerformanceDate, resolveSeatsPerPerformance } from "@/lib/performance";
 import {
+  getReceptionClosingChecks,
   normalizeAccounting,
   normalizeReception,
   type AccountingManagement,
@@ -120,14 +121,28 @@ export function ReceptionManagementClient({ project, management, accountingManag
       case "merchandise": { const value = draft.merchandise ?? {}; return <div className={styles.repeater}><CheckboxField label="物販あり" checked={value.enabled ?? false} onChange={(enabled) => patch("merchandise", { enabled })} full />{value.enabled && <ChecklistEditor standard={merchandiseLabels} value={value} onStandardChange={(key, checked) => patch("merchandise", { [key]: checked })} onCustomChange={(customItems) => patch("merchandise", { customItems })} customItems={value.customItems ?? []} />}</div>; }
       case "timetable": return <div className={styles.repeater}>{(draft.timetable ?? []).map((item, index) => <div className={styles.repeaterItem} key={item.id}><div className={styles.repeaterHeader}><strong>予定 {index + 1}</strong><button onClick={() => editor.setDraft((current) => ({ ...current, timetable: (current.timetable ?? []).filter((_, itemIndex) => itemIndex !== index) }))}>削除</button></div><div className={styles.formGrid}><Field label="時刻" type="time" value={item.time ?? ""} onChange={(v) => updateSchedule(index, { time: v })} /><Field label="内容" value={item.content} onChange={(v) => updateSchedule(index, { content: v })} /><Field label="担当" value={item.responsible ?? ""} onChange={(v) => updateSchedule(index, { responsible: v })} /><TextareaField label="備考" value={item.note ?? ""} onChange={(v) => updateSchedule(index, { note: v })} /></div></div>)}<button className={styles.addButton} onClick={() => editor.setDraft((current) => ({ ...current, timetable: [...(current.timetable ?? []), { id: createId(), content: "" }] }))}>＋予定を追加</button></div>;
       case "opening": { const value = draft.opening ?? {}; return <div className={styles.formGrid}><CheckboxField label="開場前確認完了" checked={value.openingCheckCompleted ?? false} onChange={(checked) => patch("opening", { openingCheckCompleted: checked })} full /><TextareaField label="備考" value={value.note ?? ""} onChange={(v) => patch("opening", { note: v })} /></div>; }
-      case "closingByPerformance": return <div className={styles.repeater}>{shows.map((show) => { const value = draft.closingByPerformance?.find((entry) => entry.performanceId === show.id); return <fieldset className={`${styles.formGrid} ${styles.subForm}`} key={show.id}><legend>{formatPerformanceDate(show.date)} {show.startTime || "--:--"}</legend><CheckboxField label="売上確認" checked={value?.salesChecked ?? false} onChange={(checked) => updateClosing(show.id, { salesChecked: checked })} />{draft.operation?.cash && <CheckboxField label="現金確認" checked={value?.cashChecked ?? false} onChange={(checked) => updateClosing(show.id, { cashChecked: checked })} />}{(draft.operation?.pos || draft.operation?.cashless) && <CheckboxField label="レジ・決済締め" checked={value?.registerClosed ?? false} onChange={(checked) => updateClosing(show.id, { registerClosed: checked })} />}{draft.merchandise?.enabled && <CheckboxField label="在庫確認" checked={value?.inventoryChecked ?? false} onChange={(checked) => updateClosing(show.id, { inventoryChecked: checked })} />}<ClosingCustomItems items={value?.customItems ?? []} onChange={(customItems) => updateClosing(show.id, { customItems })} /></fieldset>; })}</div>;
+      case "closingByPerformance": {
+        const checks = getReceptionClosingChecks(draft.operation, draft.merchandise?.enabled);
+        return <div className={styles.repeater}>{shows.map((show) => {
+          const value = draft.closingByPerformance?.find((entry) => entry.performanceId === show.id);
+          return <fieldset className={`${styles.formGrid} ${styles.subForm}`} key={show.id}>
+            <legend>{formatPerformanceDate(show.date)} {show.startTime || "--:--"}</legend>
+            {checks.map(([key, label]) => <CheckboxField key={key} label={label} checked={value?.[key] ?? false}
+              onChange={(checked) => updateClosing(show.id, { [key]: checked })} />)}
+            <ClosingCustomItems items={value?.customItems ?? []} onChange={(customItems) => updateClosing(show.id, { customItems })} />
+          </fieldset>;
+        })}</div>;
+      }
       default: return null;
     }
   }
 }
 
 function closingItems(value: ReceptionPerformanceClosing | undefined, operation: NonNullable<ReceptionManagement["operation"]>, merchandiseEnabled?: boolean) {
-  return [{ label: "売上確認", complete: value?.salesChecked }, ...(operation.cash ? [{ label: "現金確認", complete: value?.cashChecked }] : []), ...(operation.pos || operation.cashless ? [{ label: "レジ・決済締め", complete: value?.registerClosed }] : []), ...(merchandiseEnabled ? [{ label: "在庫確認", complete: value?.inventoryChecked }] : []), ...(value?.customItems ?? []).map((item) => ({ label: item.label || "名称未設定", complete: item.checked }))];
+  return [
+    ...getReceptionClosingChecks(operation, merchandiseEnabled).map(([key, label]) => ({ label, complete: value?.[key] })),
+    ...(value?.customItems ?? []).map((item) => ({ label: item.label || "名称未設定", complete: item.checked })),
+  ];
 }
 
 function ChecklistEditor({ standard, conditional = [], value, customItems, onStandardChange, onCustomChange }: { standard: Record<string, string>; conditional?: readonly (readonly [string, string])[]; value: Record<string, unknown>; customItems: CustomChecklistItem[]; onStandardChange: (key: string, checked: boolean) => void; onCustomChange: (items: CustomChecklistItem[]) => void }) {

@@ -223,6 +223,15 @@ export type ReceptionPerformanceClosing = {
   customItems?: CustomChecklistItem[];
 };
 
+export function getReceptionClosingChecks(operation?: ReceptionManagement["operation"], merchandiseEnabled?: boolean) {
+  return [
+    ["salesChecked", "売上確認"],
+    ...(operation?.cash ? [["cashChecked", "現金確認"]] as const : []),
+    ...(operation?.pos || operation?.cashless ? [["registerClosed", "レジ・決済締め"]] as const : []),
+    ...(merchandiseEnabled ? [["inventoryChecked", "在庫確認"]] as const : []),
+  ] as const;
+}
+
 export type AccountingTaskPhase = "before" | "day" | "after";
 
 export type AccountingTask = {

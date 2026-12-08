@@ -8,6 +8,7 @@ import {
   type FieldValue,
   type Firestore,
 } from "firebase/firestore";
+import { getPrintMilestoneCompletion } from "./flyers.ts";
 import {
   buildProductionTaskViews,
   getFlyerRecordTaskId,
@@ -109,6 +110,14 @@ function eventStatus(status: ProductionTaskStatus): TaskEventStatus {
   return "not_started";
 }
 
+function getTaskEventSection(task: ProductionTaskView): TaskEventDraft["section"] {
+  if (task.section !== "merchandise") return task.section;
+  // Merchandise is a display group. History uses the existing source section, or null for independent tasks.
+  if (task.id.startsWith("standard:venue:")) return "venue";
+  if (task.id.startsWith("standard:reception:")) return "reception";
+  return null;
+}
+
 export function getPerformanceDateSnapshot(project: DocumentData): string | null {
   return resolvePerformancePeriod(project.performances, {
     showStartDate: project.show_start_date,
@@ -143,7 +152,7 @@ export function buildTaskCreatedEvent(input: {
   return {
     taskId: task.id,
     taskSource: task.source,
-    section: task.section,
+    section: getTaskEventSection(task),
     eventType: "taskCreated",
     beforeStatus: null,
     afterStatus: eventStatus(task.status),
@@ -165,7 +174,7 @@ export function buildCustomTaskLifecycleEvent(input: {
   return {
     taskId: task.id,
     taskSource: task.source,
-    section: task.section,
+    section: getTaskEventSection(task),
     eventType: input.eventType,
     beforeStatus: status,
     afterStatus: status,
@@ -263,7 +272,7 @@ export function buildTaskTransitionEvent(
   return {
     taskId: after.id,
     taskSource: after.source,
-    section: after.section,
+    section: getTaskEventSection(after),
     eventType,
     beforeStatus,
     afterStatus,
@@ -309,7 +318,7 @@ function buildDynamicTaskLifecycleEvent(
   return {
     taskId: task.id,
     taskSource: task.source,
-    section: task.section,
+    section: getTaskEventSection(task),
     eventType,
     beforeStatus: eventType === "taskCreated" ? null : status,
     afterStatus: status,
@@ -327,9 +336,9 @@ export function buildProductionTaskTransitionEvents(input: {
   userUid: string;
 }): TaskEventDraft[] {
   const beforeTasks = buildProductionTaskViews(toProjectRecord(input.projectId, input.beforeProject), [])
-    .filter((task) => task.section === input.section && task.source !== "customTask");
+    .filter((task) => getTaskEventSection(task) === input.section && task.source !== "customTask");
   const afterTasks = buildProductionTaskViews(toProjectRecord(input.projectId, input.afterProject), [])
-    .filter((task) => task.section === input.section && task.source !== "customTask");
+    .filter((task) => getTaskEventSection(task) === input.section && task.source !== "customTask");
   const beforeById = new Map(beforeTasks.map((task) => [task.id, task]));
   const afterById = new Map(afterTasks.map((task) => [task.id, task]));
   const performanceDateSnapshot = getPerformanceDateSnapshot(input.beforeProject);
@@ -366,9 +375,11 @@ export function buildFlyerTaskTransitionEvents(input: {
 }): TaskEventDraft[] {
   if (!input.before.enabled || !input.after.enabled) return [];
   return ([
-    ["submission", "入稿", Boolean(input.before.submissionDate), Boolean(input.after.submissionDate)],
-    ["delivery", "納品", Boolean(input.before.deliveryDate), Boolean(input.after.deliveryDate)],
-  ] as const).flatMap(([kind, label, beforeDone, afterDone]) => {
+    ["submission", "入稿"],
+    ["delivery", "納品"],
+  ] as const).flatMap(([kind, label]) => {
+    const beforeDone = getPrintMilestoneCompletion(input.before, kind) !== "incomplete";
+    const afterDone = getPrintMilestoneCompletion(input.after, kind) !== "incomplete";
     if (beforeDone === afterDone) return [];
     const beforeStatus: TaskEventStatus = beforeDone ? "completed" : "not_started";
     const afterStatus: TaskEventStatus = afterDone ? "completed" : "not_started";

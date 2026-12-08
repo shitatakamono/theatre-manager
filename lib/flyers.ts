@@ -1,4 +1,16 @@
 import type { PrintItemManagement } from "./production-management.ts";
+import { parsePerformanceDate } from "./performance.ts";
+
+export type PrintMilestone = "submission" | "delivery";
+
+export function getPrintMilestoneCompletion(
+  item: Pick<PrintItemManagement, "submissionDate" | "deliveryDate">,
+  milestone: PrintMilestone
+): "recorded" | "inferred-from-delivery" | "incomplete" {
+  if (parsePerformanceDate(milestone === "submission" ? item.submissionDate : item.deliveryDate)) return "recorded";
+  if (milestone === "submission" && parsePerformanceDate(item.deliveryDate)) return "inferred-from-delivery";
+  return "incomplete";
+}
 
 export const LEGACY_FLYER_ID = "legacy-production-flyer" as const;
 

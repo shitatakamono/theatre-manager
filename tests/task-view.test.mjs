@@ -339,6 +339,59 @@ describe("production task adapter", () => {
     strictEqual(tasks.filter((task) => task.flyerRecordId === "no-date").length, 2);
   });
 
+  it("treats the reported delivered-only flyer as submitted without changing its deadline", () => {
+    const record = flyer("draft", { name: "仮チラシ", submissionPlannedDate: "2026-11-16", deliveryPlannedDate: "2026-11-22", deliveryDate: "2026-11-25" });
+    const getTasks = (item) => buildProductionTaskViews(project(), [], [item]).filter(({ flyerRecordId }) => flyerRecordId === item.id);
+    const [submission, delivery] = getTasks(record);
+    deepStrictEqual([submission.status, submission.dueDate, delivery.status, delivery.dueDate], ["complete", "2026-11-16", "complete", "2026-11-22"]);
+    strictEqual(getTaskDeadlineWarning(submission, "2026-12-08"), "none");
+    const reopened = getTasks({ ...record, deliveryDate: undefined, submissionPlannedDate: "2026-11-19" })[0];
+    strictEqual(reopened.id, submission.id);
+    strictEqual(reopened.dueDate, "2026-11-19");
+    strictEqual(getTaskDeadlineWarning(reopened, "2026-12-08"), "overdue");
+    const explicit = getTasks({ ...record, submissionDate: "2026-11-18", deliveryDate: undefined })[0];
+    strictEqual(explicit.status, "complete");
+    deepStrictEqual(filterAndSortTasks([reopened], "due-soon", "flyer", "section", null, "2026-12-08", { query: "仮チラシ", progress: "not-started" }), [reopened]);
+    deepStrictEqual(filterAndSortTasks([submission, delivery], "due-soon", "flyer", "section", null, "2026-12-08"), []);
+  });
+
+  it("uses delivered-only legacy data for both enabled print items and rejects impossible dates", () => {
+    const tasks = buildProductionTaskViews(project({ flyer: {
+      specifications: { flyerEnabled: true, posterEnabled: true },
+      progress: { submissionPlannedDate: "2026-02-30" },
+      print: { deliveryDate: "2026-03-02" },
+    } }), [], [flyer("invalid", { deliveryDate: "2026-02-30" })]);
+    for (const id of ["standard:flyer:flyer:submission", "standard:flyer:poster:submission"]) {
+      const task = tasks.find((item) => item.id === id);
+      strictEqual(task?.status, "complete");
+      strictEqual(task?.dueDate, null);
+    }
+    strictEqual(tasks.find((item) => item.id === "standard:flyer:record:invalid:submission")?.status, "not-started");
+    strictEqual(tasks.find((item) => item.id === "standard:flyer:record:invalid:delivery")?.status, "not-started");
+  });
+
+  it("projects the reception checklist only for current shows and applicable operations", () => {
+    const source = project({ reception: { operation: { cash: true }, closingByPerformance: [
+      { performanceId: "show-1", registerClosed: true, inventoryChecked: true, customItems: [{ id: "custom", label: "鍵を返す", checked: true }] },
+      { performanceId: "removed", salesChecked: true },
+    ] } });
+    source.data.performances.push({ id: "new", date: "2026-11-16", startTime: "18:00" });
+    const checklist = (record) => buildProductionTaskViews(record, []).filter(({ id }) => id.includes(":closing:"));
+    const tasks = checklist(source);
+    deepStrictEqual(tasks.map(({ id, status }) => [id, status]), [
+      ["standard:reception:closing:show-1:salesChecked", "not-started"],
+      ["standard:reception:closing:show-1:cashChecked", "not-started"],
+      ["standard:reception:closing:show-1:custom:custom", "complete"],
+      ["standard:reception:closing:new:salesChecked", "not-started"],
+      ["standard:reception:closing:new:cashChecked", "not-started"],
+    ]);
+    source.data.performances[0].date = "2026-11-19";
+    const updated = checklist(source)[0];
+    strictEqual(updated.id, tasks[0].id);
+    strictEqual(updated.detailLabel, "2026-11-19 13:00");
+    strictEqual(updated.dueDate, null);
+  });
+
   it("keeps standard work read-only here and permits custom completion only to editors", () => {
     const standard = viewTask("standard");
     const custom = toCustomProductionTask("p1", { id: "c1", title: "追加", stage: "", category_parent: "会場", category_child: "", done: false });

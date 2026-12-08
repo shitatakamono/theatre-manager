@@ -1,10 +1,13 @@
 import type { Task, ProjectPerformanceRecord } from "./firestore.ts";
 import {
   buildLegacyFlyer,
+  getPrintMilestoneCompletion,
   LEGACY_FLYER_ID,
   type Flyer,
   type FlyerInput,
+  type PrintMilestone,
 } from "./flyers.ts";
+import { parsePerformanceDate } from "./performance.ts";
 import {
   getTaskRelatedViewHref,
   getTaskRelatedViewLabel,
@@ -13,6 +16,7 @@ import {
 } from "./task-related-views.ts";
 import {
   STANDARD_ACCOUNTING_TASKS,
+  getReceptionClosingChecks,
   normalizeAccounting,
   normalizeFlyer,
   normalizeReception,
@@ -30,7 +34,7 @@ export type ProductionTaskSource = "standard" | "accountingCustom" | "customTask
 export type ProductionTaskStatus = "not-started" | "in-progress" | "complete" | "on-hold";
 export type ProductionTaskPriority = "low" | "normal" | "high";
 export type ProductionSectionSlug = "venue" | "flyer" | "dm" | "web" | "tickets" | "reception" | "accounting" | "merchandise";
-export type FlyerTaskKind = "submission" | "delivery";
+export type FlyerTaskKind = PrintMilestone;
 export type ProductionTaskGroupType = "common" | "flyer" | "poster";
 
 export type ProductionTaskView = {
@@ -71,13 +75,11 @@ const SECTION_LABELS: Record<ProductionSectionSlug, string> = {
 };
 
 const validDate = (value: unknown): string | null =>
-  typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;
+  typeof value === "string" && parsePerformanceDate(value) ? value : null;
 const dateFromDateTime = (value: unknown): string | null =>
   typeof value === "string" ? validDate(value.slice(0, 10)) : null;
 const text = (value: unknown): string | null =>
   typeof value === "string" && value.trim() ? value.trim() : null;
-const hasOwn = (value: object | undefined, key: PropertyKey): boolean =>
-  Boolean(value && Object.prototype.hasOwnProperty.call(value, key));
 
 function standardTask(
   projectId: string,
@@ -176,11 +178,11 @@ function buildFlyerRecordTasks(
 ): ProductionTaskView[] {
   if (!flyer.enabled) return [];
   return ([
-    ["submission", "入稿", flyer.submissionDate, flyer.submissionPlannedDate],
-    ["delivery", "納品", flyer.deliveryDate, flyer.deliveryPlannedDate],
-  ] as const).map(([kind, label, completedDate, plannedDate]) => ({
+    ["submission", "入稿", flyer.submissionPlannedDate],
+    ["delivery", "納品", flyer.deliveryPlannedDate],
+  ] as const).map(([kind, label, plannedDate]) => ({
     ...standardTask(projectId, "flyer", "record", `${flyer.name} ${label}`, {
-      status: completedDate ? "complete" : "not-started",
+      status: booleanStatus(getPrintMilestoneCompletion(flyer, kind) !== "incomplete"),
       dueDate: validDate(plannedDate),
       assignee: kind === "submission" ? designer : null,
       detailLabel: flyer.name,
@@ -223,13 +225,13 @@ function buildFlyerTasks(project: ProjectPerformanceRecord, projectFlyers: reado
   if (poster?.enabled) {
     tasks.push(
       { ...standardTask(project.id, "flyer", "poster:submission", "ポスター 入稿", {
-        status: poster.submissionDate ? "complete" : "not-started",
+        status: booleanStatus(getPrintMilestoneCompletion(poster, "submission") !== "incomplete"),
         dueDate: validDate(poster.submissionPlannedDate),
         assignee: designer,
         detailLabel: "ポスター",
       }), groupType: "poster", flyerTaskKind: "submission" },
       { ...standardTask(project.id, "flyer", "poster:delivery", "ポスター 納品", {
-        status: poster.deliveryDate ? "complete" : "not-started",
+        status: booleanStatus(getPrintMilestoneCompletion(poster, "delivery") !== "incomplete"),
         dueDate: validDate(poster.deliveryPlannedDate),
         detailLabel: "ポスター",
       }), groupType: "poster", flyerTaskKind: "delivery" }
@@ -312,14 +314,15 @@ function buildReceptionTasks(project: ProjectPerformanceRecord): ProductionTaskV
     }
   }
   tasks.push(standardTask(project.id, "reception", "opening", "開場前確認", { status: booleanStatus(reception.opening?.openingCheckCompleted), note: text(reception.opening?.note) }));
-  const showLabels = new Map(shows.map((show) => [show.id, `${show.date}${show.startTime ? ` ${show.startTime}` : ""}`]));
-  for (const closing of reception.closingByPerformance ?? []) {
-    const detailLabel = showLabels.get(closing.performanceId) ?? "公演回ごとの終演後確認";
-    for (const [key, label] of [["salesChecked", "売上確認"], ["cashChecked", "現金確認"], ["registerClosed", "レジ・決済締め"], ["inventoryChecked", "在庫確認"]] as const) {
-      if (hasOwn(closing, key)) tasks.push(standardTask(project.id, "reception", `closing:${closing.performanceId}:${key}`, label, { status: booleanStatus(closing[key]), detailLabel }));
+  const closingChecks = getReceptionClosingChecks(operation, reception.merchandise?.enabled);
+  for (const show of shows) {
+    const closing = reception.closingByPerformance?.find((entry) => entry.performanceId === show.id);
+    const detailLabel = [validDate(show.date), show.startTime].filter(Boolean).join(" ") || "公演回ごとの終演後確認";
+    for (const [key, label] of closingChecks) {
+      tasks.push(standardTask(project.id, "reception", `closing:${show.id}:${key}`, label, { status: booleanStatus(closing?.[key]), detailLabel }));
     }
-    for (const item of closing.customItems ?? []) {
-      tasks.push(standardTask(project.id, "reception", `closing:${closing.performanceId}:custom:${item.id}`, item.label || "名称未設定", { status: booleanStatus(item.checked), detailLabel }));
+    for (const item of closing?.customItems ?? []) {
+      tasks.push(standardTask(project.id, "reception", `closing:${show.id}:custom:${item.id}`, item.label || "名称未設定", { status: booleanStatus(item.checked), detailLabel }));
     }
   }
   return tasks;

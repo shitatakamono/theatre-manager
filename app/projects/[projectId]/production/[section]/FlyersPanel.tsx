@@ -15,6 +15,7 @@ import {
   buildLegacyFlyer,
   EMPTY_FLYER_INPUT,
   flyerToInput,
+  getPrintMilestoneCompletion,
   type Flyer,
   type FlyerInput,
   type LegacyFlyer,
@@ -189,6 +190,8 @@ export function FlyersPanel({
               { label: "納品", value: `${displayValue(flyer.deliveryPlannedDate)}（予定） / ${displayValue(flyer.deliveryDate)}（実績）` },
               { label: "印刷費", value: flyer.printCost === undefined ? "未設定" : `${flyer.printCost.toLocaleString("ja-JP")}円` },
             ]} />
+            {flyer.enabled && getPrintMilestoneCompletion(flyer, "submission") === "inferred-from-delivery" &&
+              <p className={styles.note}>納品実績があるため、入稿タスクは完了扱いです。</p>}
           </div>
           {canEdit && <div className={styles.variantActions}>
             <button type="button" onClick={() => isLegacy(flyer) ? onEditLegacy() : openEdit(flyer)} disabled={saving}>編集</button>

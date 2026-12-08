@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import type { ProjectPerformanceRecord } from "@/lib/firestore";
+import { getPrintMilestoneCompletion } from "@/lib/flyers";
 import { formatPerformanceDate } from "@/lib/performance";
 import { getProjectRevision } from "@/lib/project-revisions";
 import {
@@ -109,6 +110,8 @@ export function FlyerManagementClient({ project, management }: { project: Projec
         { label: "納品", value: `${displayValue(value.deliveryPlannedDate)}（予定） / ${displayValue(value.deliveryDate)}（実績）` },
         { label: "印刷費", value: value.printCost === undefined ? "未設定" : `${value.printCost.toLocaleString()}円` },
       ]} />
+      {value.enabled && getPrintMilestoneCompletion(value, "submission") === "inferred-from-delivery" &&
+        <p className={styles.note}>納品実績があるため、入稿タスクは完了扱いです。</p>}
     </ManagementSection>;
   }
 

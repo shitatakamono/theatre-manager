@@ -58,6 +58,19 @@ after(async () => {
 });
 
 describe("task event writes", () => {
+  it("saves independent merchandise tasks and their history with the current rules", async () => {
+    const editorDb = firestoreFor(editorUid);
+    const id = await createCustomTaskWithEvent(editorDb, projectId, {
+      title: "物販の準備", category_parent: "制作", category_child: "物販",
+    }, editorUid);
+    await toggleCustomTaskWithEvent(editorDb, projectId, id, true, editorUid);
+    const viewerDb = firestoreFor(viewerUid);
+    const snapshot = await getDoc(doc(viewerDb, "projects", projectId, "tasks", id));
+    strictEqual(toCustomProductionTask(projectId, { id, ...snapshot.data() }).section, "merchandise");
+    const events = (await getDocs(collection(editorDb, "projects", projectId, "taskEvents"))).docs.map((entry) => entry.data());
+    strictEqual(events.length, 2);
+    strictEqual(events.every(({ section, taskId }) => section === null && taskId === `custom:${id}`), true);
+  });
   it("atomically records custom creation, completion, and reopening", async () => {
     const db = firestoreFor(ownerUid);
     const taskId = await createCustomTaskWithEvent(db, projectId, {
@@ -220,6 +233,32 @@ describe("task event writes", () => {
     strictEqual(events.size, 1);
     strictEqual(events.docs[0].data().taskId, "standard:flyer:information:proofread");
     strictEqual(events.docs[0].data().eventType, "taskCompleted");
+  });
+
+  it("saves the reception merchandise checklist and its history under the source section", async () => {
+    const db = firestoreFor(editorUid);
+    const save = (value, expectedRevision) => runProjectRevisionTransaction({
+      firestore: db,
+      projectId,
+      revisionKey: "reception",
+      expectedRevision,
+      updates: { "production.reception.merchandise": value },
+      nextValue: value,
+      readCurrentValue: (record) => record.production?.reception?.merchandise,
+      actor: { uid: editorUid, displayName: "Editor" },
+      activity: getProductionActivityDefinition("reception", "merchandise"),
+      buildTaskEvents: (record) => buildProductionTaskTransitionEvents({
+        projectId, beforeProject: record, afterProject: withProductionBlock(record, "reception", "merchandise", value),
+        section: "reception", userUid: editorUid,
+      }),
+    });
+    await save({ enabled: true, productRegistration: false }, 0);
+    await save({ enabled: true, productRegistration: true }, 1);
+    const { docs } = await getDocs(collection(db, "projects", projectId, "taskEvents"));
+    strictEqual(docs.length, 1);
+    strictEqual(docs[0].data().taskId, "standard:reception:merchandise:productRegistration");
+    strictEqual(docs[0].data().section, "reception");
+    strictEqual(docs[0].data().eventType, "taskCompleted");
   });
 
   it("atomically records explicit dynamic task creation and deletion", async () => {

@@ -121,6 +121,16 @@ describe("standard production task events", () => {
     ]);
   });
 
+  it("records merchandise changes under the original management sections", () => {
+    const before = project({ venue: { meeting: { merchandiseApplication: "applied" } },
+      reception: { merchandise: { enabled: true, productRegistration: false } } });
+    const venue = withProductionBlock(before, "venue", "meeting", { merchandiseApplication: "approved" });
+    const reception = withProductionBlock(before, "reception", "merchandise", { enabled: true, productRegistration: true });
+    const events = (section, afterProject) => buildProductionTaskTransitionEvents({ projectId, beforeProject: before, afterProject, section, userUid });
+    deepStrictEqual(events("venue", venue).map(({ taskId, section }) => [taskId, section]), [["standard:venue:meeting:merchandise", "venue"]]);
+    deepStrictEqual(events("reception", reception).map(({ taskId, section }) => [taskId, section]), [["standard:reception:merchandise:productRegistration", "reception"]]);
+  });
+
   it("does not infer an event when a conditional standard task only appears", () => {
     const before = project({ flyer: { flyer: { enabled: false } } });
     const after = withProductionBlock(before, "flyer", "flyer", { enabled: true, submissionDate: "2026-10-20" });
@@ -138,6 +148,16 @@ describe("standard production task events", () => {
 });
 
 describe("flyer task events", () => {
+  it("uses delivery to complete both stages and does not reopen submission while delivery remains", () => {
+    const base = { id: "flyer-a", name: "仮チラシ", enabled: true };
+    const delivered = { ...base, deliveryDate: "2026-11-25" };
+    const events = (before, after) => buildFlyerTaskTransitionEvents({ before, after, userUid, performanceDateSnapshot: null });
+    deepStrictEqual(events(base, delivered).map(({ taskId, eventType }) => [taskId.split(":").at(-1), eventType]), [
+      ["submission", "taskCompleted"], ["delivery", "taskCompleted"],
+    ]);
+    deepStrictEqual(events({ ...delivered, submissionDate: "2026-11-20" }, delivered), []);
+    deepStrictEqual(events(delivered, base).map(({ eventType }) => eventType), ["taskReopened", "taskReopened"]);
+  });
   it("records completion and reopening for each collection flyer task", () => {
     const base = { id: "flyer-a", name: "本番チラシ", enabled: true };
     const completed = buildFlyerTaskTransitionEvents({
