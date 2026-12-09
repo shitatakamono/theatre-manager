@@ -2,10 +2,11 @@ import type { Task, ProjectPerformanceRecord } from "./firestore.ts";
 import {
   buildLegacyFlyer,
   getPrintMilestoneCompletion,
+  isFlyerDistributionStarted,
   LEGACY_FLYER_ID,
   type Flyer,
   type FlyerInput,
-  type PrintMilestone,
+  type FlyerTaskKind,
 } from "./flyers.ts";
 import { parsePerformanceDate } from "./performance.ts";
 import {
@@ -34,7 +35,6 @@ export type ProductionTaskSource = "standard" | "accountingCustom" | "customTask
 export type ProductionTaskStatus = "not-started" | "in-progress" | "complete" | "on-hold";
 export type ProductionTaskPriority = "low" | "normal" | "high";
 export type ProductionSectionSlug = "venue" | "flyer" | "dm" | "web" | "tickets" | "reception" | "accounting" | "merchandise";
-export type FlyerTaskKind = PrintMilestone;
 export type ProductionTaskGroupType = "common" | "flyer" | "poster";
 
 export type ProductionTaskView = {
@@ -180,11 +180,13 @@ function buildFlyerRecordTasks(
   return ([
     ["submission", "入稿", flyer.submissionPlannedDate],
     ["delivery", "納品", flyer.deliveryPlannedDate],
+    ["distribution", "配布開始", flyer.distributionPlannedDate],
   ] as const).map(([kind, label, plannedDate]) => ({
     ...standardTask(projectId, "flyer", "record", `${flyer.name} ${label}`, {
-      status: booleanStatus(getPrintMilestoneCompletion(flyer, kind) !== "incomplete"),
+      status: booleanStatus(kind === "distribution" ? isFlyerDistributionStarted(flyer) : getPrintMilestoneCompletion(flyer, kind) !== "incomplete"),
       dueDate: validDate(plannedDate),
       assignee: kind === "submission" ? designer : null,
+      note: kind === "distribution" ? text(flyer.distributionNote) : null,
       detailLabel: flyer.name,
     }),
     id: getFlyerRecordTaskId(flyer.id, kind),
@@ -209,11 +211,14 @@ function buildFlyerTasks(project: ProjectPerformanceRecord, projectFlyers: reado
       detailLabel: "掲載情報確認",
     }), groupType: "common" });
   }
-  tasks.push({ ...standardTask(project.id, "flyer", "distribution", "配布開始", {
-    status: booleanStatus(flyer.distribution?.started),
-    dueDate: validDate(flyer.distribution?.distributionStartDate),
-    note: text(flyer.distribution?.note),
-  }), groupType: "common" });
+  const commonDueDate = validDate(flyer.distribution?.distributionStartDate);
+  if (commonDueDate || flyer.distribution?.started === true) {
+    tasks.push({ ...standardTask(project.id, "flyer", "distribution", "配布開始（チラシ未指定）", {
+      status: booleanStatus(flyer.distribution?.started),
+      dueDate: commonDueDate,
+      note: text(flyer.distribution?.note),
+    }), groupType: "common" });
+  }
 
   const designer = text(flyer.specifications?.designer);
   const legacyFlyer = buildLegacyFlyer(flyer.flyer);

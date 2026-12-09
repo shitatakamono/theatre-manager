@@ -14,8 +14,11 @@ import {
 import {
   buildLegacyFlyer,
   EMPTY_FLYER_INPUT,
+  FLYER_DISTRIBUTION_CHANNEL_LABELS,
   flyerToInput,
   getPrintMilestoneCompletion,
+  isFlyerDistributionStarted,
+  type FlyerDistribution,
   type Flyer,
   type FlyerInput,
   type LegacyFlyer,
@@ -28,6 +31,7 @@ import {
   DetailList,
   EditorDrawer,
   Field,
+  TextareaField,
   displayValue,
   numberOrUndefined,
   styles,
@@ -173,7 +177,7 @@ export function FlyersPanel({
   return <>
     <section className={styles.section} id="flyer">
       <header className={styles.sectionHeader}>
-        <div><h2>チラシ</h2><p className={styles.description}>用途ごとに、仕様・印刷・入稿・納品を分けて管理します。</p></div>
+        <div><h2>チラシ</h2><p className={styles.description}>チラシごとに、印刷仕様・入稿・納品・配布を管理します。</p></div>
         {canEdit && <button type="button" onClick={openCreate} disabled={saving}>＋ チラシを追加</button>}
       </header>
       {message && <p className={styles.successMessage}>{message}</p>}
@@ -189,6 +193,11 @@ export function FlyersPanel({
               { label: "入稿", value: `${displayValue(flyer.submissionPlannedDate)}（予定） / ${displayValue(flyer.submissionDate)}（実績）` },
               { label: "納品", value: `${displayValue(flyer.deliveryPlannedDate)}（予定） / ${displayValue(flyer.deliveryDate)}（実績）` },
               { label: "印刷費", value: flyer.printCost === undefined ? "未設定" : `${flyer.printCost.toLocaleString("ja-JP")}円` },
+              { label: "配布開始予定日", value: displayValue(flyer.distributionPlannedDate) },
+              { label: "配布開始日（実績）", value: displayValue(flyer.distributionStartedDate) },
+              { label: "配布開始状況", value: isFlyerDistributionStarted(flyer) ? "配布開始済み" : "配布未開始" },
+              { label: "配布先（計画）", value: [...distributionChannels.filter(([key]) => flyer.distributionChannels?.[key]).map(([, label]) => label), flyer.distributionChannels?.other].filter(Boolean).join("、") || "未設定" },
+              ...(flyer.distributionNote ? [{ label: "配布備考", value: flyer.distributionNote }] : []),
             ]} />
             {flyer.enabled && getPrintMilestoneCompletion(flyer, "submission") === "inferred-from-delivery" &&
               <p className={styles.note}>納品実績があるため、入稿タスクは完了扱いです。</p>}
@@ -200,7 +209,7 @@ export function FlyersPanel({
           </div>}
         </li>)}</ul>}
     </section>
-    {open && canEdit && <EditorDrawer title={editing ? "チラシを編集" : "チラシを追加"} saving={saving} error={error} onClose={close} onSave={() => void save()}>
+    {open && canEdit && <EditorDrawer title={editing?.name ?? "新規チラシ"} saving={saving} error={error} onClose={close} onSave={() => void save()}>
       <FlyerFields value={draft} onChange={(patch) => setDraft((current) => ({ ...current, ...patch }))} />
     </EditorDrawer>}
   </>;
@@ -219,5 +228,25 @@ export function FlyerFields({ value, onChange }: { value: FlyerInput; onChange: 
     <Field label="納品予定日" type="date" value={value.deliveryPlannedDate ?? ""} onChange={(deliveryPlannedDate) => onChange({ deliveryPlannedDate })} />
     <Field label="納品日" type="date" value={value.deliveryDate ?? ""} onChange={(deliveryDate) => onChange({ deliveryDate })} />
     <Field label="印刷費" type="number" min={0} value={value.printCost ?? ""} onChange={(printCost) => onChange({ printCost: numberOrUndefined(printCost) })} />
+    <FlyerDistributionFields value={value} onChange={onChange} />
   </div>;
+}
+
+const distributionChannels = Object.entries(FLYER_DISTRIBUTION_CHANNEL_LABELS) as [
+  keyof typeof FLYER_DISTRIBUTION_CHANNEL_LABELS, string
+][];
+
+export function FlyerDistributionFields({ value, onChange }: { value: FlyerDistribution; onChange: (patch: Partial<FlyerDistribution>) => void }) {
+  return <fieldset className={`${styles.formGrid} ${styles.fullField} ${styles.subForm}`}>
+    <legend>配布管理</legend>
+    <Field label="配布開始予定日" type="date" value={value.distributionPlannedDate ?? ""} onChange={(distributionPlannedDate) => onChange({ distributionPlannedDate })} />
+    <Field label="配布開始日（実績）" type="date" value={value.distributionStartedDate ?? ""} onChange={(distributionStartedDate) => onChange({ distributionStartedDate })} />
+    <fieldset className={`${styles.formGrid} ${styles.fullField} ${styles.subForm}`}>
+      <legend>配布先（計画）</legend>
+      {distributionChannels.map(([key, label]) => <CheckboxField key={key} label={label} checked={value.distributionChannels?.[key] === true}
+        onChange={(checked) => onChange({ distributionChannels: { ...value.distributionChannels, [key]: checked } })} />)}
+      <Field label="その他の配布先" value={value.distributionChannels?.other ?? ""} onChange={(other) => onChange({ distributionChannels: { ...value.distributionChannels, other } })} />
+    </fieldset>
+    <TextareaField label="配布備考" value={value.distributionNote ?? ""} onChange={(distributionNote) => onChange({ distributionNote })} />
+  </fieldset>;
 }

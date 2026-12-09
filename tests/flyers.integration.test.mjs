@@ -2,7 +2,7 @@ import { deepStrictEqual, rejects, strictEqual } from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { initializeTestEnvironment } from "@firebase/rules-unit-testing";
-import { collection, doc, getDoc, getDocs, setDoc } from "firebase/firestore";
+import { collection, doc, getDoc, getDocs, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
 import {
   copyLegacyProjectFlyer,
   copyProjectFlyer,
@@ -86,7 +86,7 @@ describe("multiple flyer transactions and rules", () => {
     const readTasks = async () => buildProductionTaskViews(
       { id: projectId, data: { performances: [] } }, [], await getProjectFlyers(projectId, viewer),
     ).filter((task) => task.flyerRecordId === id);
-    deepStrictEqual((await readTasks()).map(({ status }) => status), ["complete", "complete"]);
+    deepStrictEqual((await readTasks()).map(({ status }) => status), ["complete", "complete", "not-started"]);
     strictEqual((await readTasks())[0].dueDate, "2026-10-01");
     await updateProjectFlyer(firestoreFor(editorUid), projectId, id, {
       name: "本番チラシ", enabled: true, submissionPlannedDate: "2026-10-02",
@@ -107,6 +107,46 @@ describe("multiple flyer transactions and rules", () => {
     strictEqual(events.filter((event) => event.eventType === "taskReopened").length, 2);
     strictEqual(events.every((event) => event.performanceDateSnapshot === "2026-11-15"), true);
     strictEqual(events.every((event) => event.taskId.startsWith(`standard:flyer:record:${id}:`)), true);
+  });
+
+  it("persists independent distribution details and records only actual state transitions", async () => {
+    const db = firestoreFor(ownerUid);
+    const editor = firestoreFor(editorUid);
+    const viewer = firestoreFor(viewerUid);
+    const flyer = { name: "仮チラシ", enabled: true };
+    const plan = { distributionPlannedDate: "2027-01-02", distributionChannels: { dm: true, other: "試験用" }, distributionNote: "配布用" };
+    const id = await createProjectFlyer(projectId, { ...flyer, ...plan }, actor(ownerUid), db);
+    const secondId = await createProjectFlyer(projectId, { name: "本チラシ", enabled: true, distributionChannels: { venue: true } }, actor(ownerUid), db);
+    const save = (database, uid, expectedRevision, patch) => updateProjectFlyer(database, projectId, id,
+      { ...flyer, ...plan, ...patch }, { actor: actor(uid), expectedRevision });
+    await save(editor, editorUid, 0, { distributionStartedDate: "2027-01-03" });
+    await updateDoc(flyerRef(db, id), {
+      quantity: 100, revision: 2, updatedAt: serverTimestamp(), updatedByUid: ownerUid,
+    });
+    const records = await getProjectFlyers(projectId, viewer);
+    const first = records.find((record) => record.id === id);
+    strictEqual(first.distributionStartedDate, "2027-01-03");
+    deepStrictEqual(first.distributionChannels, plan.distributionChannels);
+    deepStrictEqual(records.find((record) => record.id === secondId).distributionChannels, { venue: true });
+    const copy = (await getDoc(flyerRef(db, await copyProjectFlyer(db, projectId, id, actor(ownerUid))))).data();
+    strictEqual(copy.distributionPlannedDate, undefined);
+    strictEqual(copy.distributionStartedDate, undefined);
+    deepStrictEqual(copy.distributionChannels, plan.distributionChannels);
+    strictEqual(copy.distributionNote, plan.distributionNote);
+    await rejects(() => save(db, ownerUid, 1, {}), isConflictError);
+    await rejects(() => save(viewer, viewerUid, 2, {}));
+    await save(editor, editorUid, 2, { distributionPlannedDate: "2027-01-04", distributionStartedDate: "2027-01-03" });
+    await save(editor, editorUid, 3, { distributionNote: "備考のみ更新", distributionStartedDate: "2027-01-03" });
+    await save(db, ownerUid, 4, { distributionChannels: undefined, distributionNote: undefined });
+    const updated = (await getDoc(flyerRef(viewer, id))).data();
+    strictEqual(updated.distributionStartedDate, undefined);
+    strictEqual(updated.distributionChannels, undefined);
+    strictEqual(updated.distributionNote, undefined);
+    const events = (await getDocs(collection(db, "projects", projectId, "taskEvents"))).docs.map((entry) => entry.data());
+    deepStrictEqual(events.map((event) => event.eventType).sort(), ["taskCompleted", "taskReopened"]);
+    strictEqual(events.every((event) => event.taskId === `standard:flyer:record:${id}:distribution`), true);
+    const logs = (await getDocs(collection(db, "projects", projectId, "activityLogs"))).docs.map((entry) => entry.data());
+    strictEqual(logs.some((entry) => entry.changedFields?.includes("配布先（計画）")), true);
   });
 
   it("duplicates collection and legacy flyers with reset production dates and safe logs", async () => {

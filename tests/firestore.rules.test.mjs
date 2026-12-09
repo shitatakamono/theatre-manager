@@ -925,6 +925,28 @@ describe("multiple flyers", () => {
     await assertFails(updateDoc(ref, { name: "飛び越し", revision: 2, updatedAt: serverTimestamp(), updatedByUid: ownerUid }));
     await assertFails(updateDoc(ref, { createdByUid: editorUid, revision: 1, updatedAt: serverTimestamp(), updatedByUid: ownerUid }));
   });
+
+  it("accepts optional flyer distribution fields only for valid types and allowed channel keys", async () => {
+    const db = firestoreFor(editorUid);
+    const ref = flyerRef(db, "distribution");
+    await assertSucceeds(setDoc(ref, flyerData(editorUid, {
+      distributionPlannedDate: "2027-01-01",
+      distributionStartedDate: "2027-01-02",
+      distributionChannels: { venue: true, facilities: false, inserts: true, dm: true, performers: false, other: "詳細" },
+      distributionNote: "試験用備考",
+    })));
+    const update = { distributionStartedDate: "2027-01-03", revision: 1, updatedAt: serverTimestamp() };
+    await assertFails(updateDoc(flyerRef(firestoreFor(viewerUid), "distribution"), { ...update, updatedByUid: viewerUid }));
+    await assertFails(getDoc(flyerRef(firestoreFor(outsiderUid), "distribution")));
+    for (const [index, invalid] of [
+      { distributionPlannedDate: "2027/01/01" }, { distributionStartedDate: false },
+      { distributionChannels: [] }, { distributionChannels: { unknown: true } },
+      { distributionChannels: { inserts: "yes" } }, { distributionChannels: { other: "a".repeat(201) } },
+      { distributionNote: null }, { distributionNote: "a".repeat(2001) },
+    ].entries()) {
+      await assertFails(setDoc(flyerRef(db, `invalid-distribution-${index}`), flyerData(editorUid, invalid)));
+    }
+  });
 });
 
 describe("production asset flyer relations", () => {

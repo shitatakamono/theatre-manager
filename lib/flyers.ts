@@ -2,6 +2,22 @@ import type { PrintItemManagement } from "./production-management.ts";
 import { parsePerformanceDate } from "./performance.ts";
 
 export type PrintMilestone = "submission" | "delivery";
+export type FlyerTaskKind = PrintMilestone | "distribution";
+
+export const FLYER_DISTRIBUTION_CHANNEL_LABELS = {
+  venue: "会場", facilities: "施設", inserts: "折込", dm: "DM", performers: "出演者配布",
+} as const;
+export type FlyerDistributionChannels = Partial<Record<keyof typeof FLYER_DISTRIBUTION_CHANNEL_LABELS, boolean>> & { other?: string };
+export type FlyerDistribution = {
+  distributionPlannedDate?: string;
+  distributionStartedDate?: string;
+  distributionChannels?: FlyerDistributionChannels;
+  distributionNote?: string;
+};
+
+export function isFlyerDistributionStarted(item: FlyerDistribution): boolean {
+  return parsePerformanceDate(item.distributionStartedDate) !== null;
+}
 
 export function getPrintMilestoneCompletion(
   item: Pick<PrintItemManagement, "submissionDate" | "deliveryDate">,
@@ -16,7 +32,7 @@ export const LEGACY_FLYER_ID = "legacy-production-flyer" as const;
 
 export type FlyerSides = "single" | "double" | "";
 
-export type FlyerInput = {
+export type FlyerInput = FlyerDistribution & {
   name: string;
   enabled: boolean;
   size?: string;
@@ -63,6 +79,10 @@ const FLYER_FIELDS: Array<[keyof FlyerInput, string]> = [
   ["submissionDate", "入稿実績日"],
   ["deliveryPlannedDate", "納品予定日"],
   ["deliveryDate", "納品実績日"],
+  ["distributionPlannedDate", "配布開始予定日"],
+  ["distributionStartedDate", "配布開始日（実績）"],
+  ["distributionChannels", "配布先（計画）"],
+  ["distributionNote", "配布備考"],
   ["printCost", "印刷費"],
   ["order", "表示順"],
 ];
@@ -84,6 +104,35 @@ function optionalDate(value: string | undefined, label: string): string | undefi
     throw new Error(`${label}を正しく入力してください`);
   }
   return normalized;
+}
+
+export function buildFlyerDistributionValues(input: FlyerDistribution): FlyerDistribution {
+  const channels: FlyerDistributionChannels = {};
+  for (const key of Object.keys(FLYER_DISTRIBUTION_CHANNEL_LABELS) as (keyof typeof FLYER_DISTRIBUTION_CHANNEL_LABELS)[]) {
+    if (input.distributionChannels?.[key] === true) channels[key] = true;
+  }
+  const other = optionalText(input.distributionChannels?.other, 200, "その他の配布先");
+  if (other) channels.other = other;
+  const distributionPlannedDate = optionalDate(input.distributionPlannedDate, "配布開始予定日");
+  const distributionStartedDate = optionalDate(input.distributionStartedDate, "配布開始日（実績）");
+  const distributionNote = optionalText(input.distributionNote, 2000, "配布備考");
+  return {
+    ...(distributionPlannedDate ? { distributionPlannedDate } : {}),
+    ...(distributionStartedDate ? { distributionStartedDate } : {}),
+    ...(Object.keys(channels).length ? { distributionChannels: channels } : {}),
+    ...(distributionNote ? { distributionNote } : {}),
+  };
+}
+
+export function normalizeLegacyFlyerDistribution(input: PrintItemManagement): PrintItemManagement {
+  const distribution = buildFlyerDistributionValues(input);
+  return {
+    ...input,
+    distributionPlannedDate: distribution.distributionPlannedDate,
+    distributionStartedDate: distribution.distributionStartedDate,
+    distributionChannels: distribution.distributionChannels,
+    distributionNote: distribution.distributionNote,
+  };
 }
 
 export function buildFlyerValues(input: FlyerInput): FlyerInput {
@@ -121,6 +170,7 @@ export function buildFlyerValues(input: FlyerInput): FlyerInput {
     ...(submissionDate ? { submissionDate } : {}),
     ...(deliveryPlannedDate ? { deliveryPlannedDate } : {}),
     ...(deliveryDate ? { deliveryDate } : {}),
+    ...buildFlyerDistributionValues(input),
     ...(input.printCost !== undefined ? { printCost: input.printCost } : {}),
     ...(input.order !== undefined ? { order: input.order } : {}),
   };
@@ -144,6 +194,10 @@ export function buildLegacyFlyer(flyer?: PrintItemManagement): LegacyFlyer {
     ...(flyer?.submissionDate ? { submissionDate: flyer.submissionDate } : {}),
     ...(flyer?.deliveryPlannedDate ? { deliveryPlannedDate: flyer.deliveryPlannedDate } : {}),
     ...(flyer?.deliveryDate ? { deliveryDate: flyer.deliveryDate } : {}),
+    ...(flyer?.distributionPlannedDate ? { distributionPlannedDate: flyer.distributionPlannedDate } : {}),
+    ...(flyer?.distributionStartedDate ? { distributionStartedDate: flyer.distributionStartedDate } : {}),
+    ...(flyer?.distributionChannels ? { distributionChannels: flyer.distributionChannels } : {}),
+    ...(flyer?.distributionNote ? { distributionNote: flyer.distributionNote } : {}),
     ...(flyer?.printCost !== undefined ? { printCost: flyer.printCost } : {}),
   };
 }
@@ -158,6 +212,8 @@ export function buildFlyerDuplicateInput(source: FlyerInput): FlyerInput {
     sides: source.sides,
     quantity: source.quantity,
     printer: source.printer,
+    distributionChannels: source.distributionChannels,
+    distributionNote: source.distributionNote,
   });
 }
 
@@ -179,6 +235,12 @@ export function sortFlyers(flyers: readonly Flyer[]): Flyer[] {
 
 export function getFlyerChangedFields(before: FlyerInput, after: FlyerInput): string[] {
   return FLYER_FIELDS
-    .filter(([key]) => before[key] !== after[key])
+    .filter(([key]) => {
+      if (key !== "distributionChannels") return before[key] !== after[key];
+      return [...Object.keys(FLYER_DISTRIBUTION_CHANNEL_LABELS), "other"].some((channel) => {
+        const field = channel as keyof FlyerDistributionChannels;
+        return (before.distributionChannels?.[field] || undefined) !== (after.distributionChannels?.[field] || undefined);
+      });
+    })
     .map(([, label]) => label);
 }

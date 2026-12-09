@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import type { ProjectPerformanceRecord } from "@/lib/firestore";
-import { getPrintMilestoneCompletion } from "@/lib/flyers";
+import { FLYER_DISTRIBUTION_CHANNEL_LABELS, getPrintMilestoneCompletion } from "@/lib/flyers";
 import { formatPerformanceDate } from "@/lib/performance";
 import { getProjectRevision } from "@/lib/project-revisions";
 import {
@@ -26,7 +26,7 @@ import {
   styles,
   useProductionEditor,
 } from "./ProductionCommon";
-import { FlyersPanel } from "./FlyersPanel";
+import { FlyerDistributionFields, FlyersPanel } from "./FlyersPanel";
 
 type Block = keyof FlyerManagement & string;
 const labels: Record<Block, string> = {
@@ -34,7 +34,7 @@ const labels: Record<Block, string> = {
   flyer: "チラシ",
   poster: "ポスター",
   information: "掲載情報確認",
-  distribution: "配布",
+  distribution: "公演共通の配布計画",
 };
 const links = [
   { id: "specifications", label: labels.specifications },
@@ -49,6 +49,8 @@ export function FlyerManagementClient({ project, management }: { project: Projec
   const basic = project.data.performanceInfo;
   const shows = project.data.performances ?? [];
   const title = basic?.title || project.legacyTitle || "公演タイトル未設定";
+  const commonDistribution = editor.data.distribution;
+  const hasLegacyDates = Boolean(commonDistribution?.distributionStartDate || commonDistribution?.started === true);
 
   const patch = <K extends Block>(block: K, value: Partial<NonNullable<FlyerManagement[K]>>) =>
     editor.setDraft((current) => ({ ...current, [block]: { ...(current[block] as object), ...value } }));
@@ -84,10 +86,14 @@ export function FlyerManagementClient({ project, management }: { project: Projec
           <Link className={styles.materialLink} href={`/projects/${project.id}/assets`}>登録済みの共有資料を見る →</Link>
         </ManagementSection>
         <ManagementSection id="distribution" title={labels.distribution} block="distribution" onEdit={editor.open}>
-          <DetailList items={[
-            { label: "配布開始予定日", value: displayValue(editor.data.distribution?.distributionStartDate) },
-            { label: "配布開始状況", value: editor.data.distribution?.started === true ? "開始済み" : "未開始" },
-          ]} />
+          {hasLegacyDates && <div className={styles.subForm}>
+            <p className={styles.description}>旧形式の配布開始情報（チラシ未指定）</p>
+            <DetailList items={[
+              { label: "旧配布開始予定日", value: displayValue(commonDistribution?.distributionStartDate) },
+              { label: "旧配布開始確認", value: commonDistribution?.started === true ? "開始済み" : "未開始" },
+            ]} />
+            <p className={styles.description}>必要な情報を対象チラシの配布管理に登録した後、この共通情報の編集から旧予定日と開始確認を整理できます。</p>
+          </div>}
           <p className={styles.description}>配布先（計画）</p>
           <CheckList items={[
             { label: "会場", complete: editor.data.distribution?.venue },
@@ -135,12 +141,23 @@ export function FlyerManagementClient({ project, management }: { project: Projec
       case "distribution": {
         const value = editor.draft.distribution ?? {};
         return <div className={styles.formGrid}>
-          <Field label="配布開始予定日" type="date" value={value.distributionStartDate ?? ""} onChange={(next) => patch("distribution", { distributionStartDate: next })} />
-          <CheckboxField label="配布を開始した" checked={value.started === true} onChange={(started) => patch("distribution", { started })} />
+          {hasLegacyDates && (value.distributionStartDate || value.started === true
+            ? <details className={`${styles.fullField} ${styles.subForm}`}>
+              <summary>旧配布開始情報を整理</summary>
+              <DetailList items={[
+                { label: "解除する予定日", value: displayValue(value.distributionStartDate) },
+                { label: "解除する開始確認", value: value.started === true ? "開始済み" : "未開始" },
+              ]} />
+              <p className={styles.description}>確認して保存すると、旧予定日と開始確認だけを解除します。公演共通の配布先・その他・備考、個別チラシ、過去の履歴は保持します。</p>
+              <div className={styles.variantActions}>
+                <button type="button" onClick={() => patch("distribution", { distributionStartDate: undefined, started: undefined })}>旧予定日と開始確認を解除</button>
+              </div>
+            </details>
+            : <p className={styles.fullField} role="status">保存すると旧予定日と開始確認を解除します。</p>)}
           <fieldset className={`${styles.formGrid} ${styles.fullField} ${styles.subForm}`}>
             <legend>配布先（計画）</legend>
             {(["venue", "facilities", "inserts", "dm", "performers"] as const).map((key) => <CheckboxField key={key}
-              label={{ venue: "会場", facilities: "施設", inserts: "折込", dm: "DM", performers: "出演者配布" }[key]}
+              label={FLYER_DISTRIBUTION_CHANNEL_LABELS[key]}
               checked={value[key] ?? false} onChange={(checked) => patch("distribution", { [key]: checked })} />)}
           </fieldset>
           <TextareaField label="その他" value={value.other ?? ""} onChange={(next) => patch("distribution", { other: next })} />
@@ -166,6 +183,7 @@ export function FlyerManagementClient({ project, management }: { project: Projec
       <Field label="納品予定日" type="date" value={value.deliveryPlannedDate ?? ""} onChange={(next) => patch(block, { deliveryPlannedDate: next })} />
       <Field label="納品日" type="date" value={value.deliveryDate ?? ""} onChange={(next) => patch(block, { deliveryDate: next })} />
       <Field label="印刷費" type="number" min={0} value={value.printCost ?? ""} onChange={(next) => patch(block, { printCost: numberOrUndefined(next) })} />
+      {block === "flyer" && <FlyerDistributionFields value={value} onChange={(distribution) => patch("flyer", distribution)} />}
     </div>;
   }
 }

@@ -18,6 +18,7 @@ import { normalizeFlyer } from "../lib/production-management.ts";
 import { normalizeVenueManagement } from "../lib/venue-management.ts";
 import { getTaskDeadlineWarning } from "../lib/task-view.ts";
 import { removeUndefinedValues } from "../lib/firestore-values.ts";
+import { normalizeLegacyFlyerDistribution } from "../lib/flyers.ts";
 
 const emulatorProjectId = "seisakuboard-conflict-test";
 const projectId = "task-events-project";
@@ -62,6 +63,49 @@ after(async () => {
 });
 
 describe("task event writes", () => {
+  it("keeps legacy flyer distribution separate from common planning and preserves history on cleanup", async () => {
+    const owner = firestoreFor(ownerUid);
+    const read = async () => (await getDoc(doc(firestoreFor(viewerUid), "projects", projectId))).data();
+    const save = (block, input, revision, uid) => {
+      const value = removeUndefinedValues(block === "flyer" ? normalizeLegacyFlyerDistribution(input) : input);
+      return runProjectRevisionTransaction({
+        firestore: firestoreFor(uid), projectId, revisionKey: "flyer", expectedRevision: revision,
+        updates: { [`production.flyer.${block}`]: value }, nextValue: value,
+        readCurrentValue: (record) => record.production?.flyer?.[block],
+        actor: { uid, displayName: uid }, activity: getProductionActivityDefinition("flyer", block),
+        buildTaskEvents: (record) => buildProductionTaskTransitionEvents({
+          projectId, beforeProject: record, afterProject: withProductionBlock(record, "flyer", block, value),
+          section: "flyer", userUid: uid,
+        }),
+      });
+    };
+    const plan = { venue: true, other: "協力団体", note: "共通の備考" };
+    await save("distribution", { ...plan, distributionStartDate: "2026-11-01" }, 0, ownerUid);
+    await save("distribution", { ...plan, distributionStartDate: "2026-11-01", started: true }, 1, ownerUid);
+    const flyer = { enabled: true, name: "旧チラシ", distributionPlannedDate: "2026-11-02", distributionChannels: { dm: true } };
+    await save("flyer", flyer, 2, ownerUid);
+    await save("flyer", { ...flyer, distributionStartedDate: "2026-11-03" }, 3, editorUid);
+    await rejects(() => save("flyer", flyer, 3, ownerUid), isConflictError);
+    const current = await read();
+    const oldEditorValue = normalizeFlyer(current.production.flyer).flyer;
+    await save("flyer", { ...oldEditorValue, quantity: 200 }, 4, ownerUid);
+    strictEqual((await read()).production.flyer.flyer.distributionStartedDate, "2026-11-03");
+    await save("distribution", plan, 5, editorUid);
+    await save("flyer", { ...flyer, quantity: 200 }, 6, editorUid);
+    const result = await read();
+    deepStrictEqual(result.production.flyer.distribution, plan);
+    const distribution = buildProductionTaskViews({ id: projectId, data: result, production: result.production }, [])
+      .filter((task) => task.id.endsWith(":distribution"));
+    deepStrictEqual(distribution.map((task) => [task.id, task.status, getTaskDeadlineWarning(task, "2026-12-01")]),
+      [["standard:flyer:flyer:distribution", "not-started", "overdue"]]);
+    const events = (await getDocs(collection(owner, "projects", projectId, "taskEvents"))).docs.map((entry) => entry.data());
+    deepStrictEqual(events.filter((event) => event.taskId === "standard:flyer:flyer:distribution").map((event) => event.eventType).sort(),
+      ["taskCompleted", "taskReopened"]);
+    strictEqual(events.filter((event) => event.taskId === "standard:flyer:distribution").length, 1);
+    const logs = (await getDocs(collection(owner, "projects", projectId, "activityLogs"))).docs.map((entry) => entry.data());
+    strictEqual(logs.filter(({ changedFields }) => changedFields?.includes("配布開始予定日") && changedFields?.includes("配布開始の確認")).length, 1);
+  });
+
   it("saves source completion, preserves dates and history, and rejects a stale legacy edit or viewer write", async () => {
     const projectRef = (db) => doc(db, "projects", projectId);
     const viewerDb = firestoreFor(viewerUid);

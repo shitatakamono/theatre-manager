@@ -117,6 +117,33 @@ describe("task list search and preferences", () => {
 });
 
 describe("production task adapter", () => {
+  it("generates independent distribution tasks for each enabled flyer and keeps the legacy common ID", () => {
+    const flyers = [
+      flyer("temporary", { name: "仮チラシ", distributionPlannedDate: "2026-11-28", distributionStartedDate: "2026-11-30" }),
+      flyer("main", { name: "本チラシ", distributionPlannedDate: "2026-12-02", distributionChannels: { venue: true } }),
+      flyer("recruitment", { name: "公募チラシ", distributionStartedDate: "2026-02-30", deliveryDate: "2026-11-01" }),
+      flyer("unused", { name: "停止中", enabled: false }),
+    ];
+    const build = (data, records = flyers) => buildProductionTaskViews(project(data), [], records)
+      .filter((task) => task.id.endsWith(":distribution"));
+    const tasks = build({});
+    deepStrictEqual(tasks.map(({ id, dueDate, status }) => [id, dueDate, status]), [
+      ["standard:flyer:record:temporary:distribution", "2026-11-28", "complete"],
+      ["standard:flyer:record:main:distribution", "2026-12-02", "not-started"],
+      ["standard:flyer:record:recruitment:distribution", null, "not-started"],
+    ]);
+    strictEqual(getTaskDeadlineWarning(tasks[0], "2026-12-09"), "none");
+    const reopened = build({}, [{ ...flyers[0], name: "改名", distributionStartedDate: undefined }])[0];
+    strictEqual(reopened.id, tasks[0].id);
+    strictEqual(getTaskDeadlineWarning(reopened, "2026-12-09"), "overdue");
+    deepStrictEqual(filterAndSortTasks(tasks, "all", "flyer", "deadline-desc", null, "2026-12-09", { query: "配布開始", progress: "complete" }), [tasks[0]]);
+    deepStrictEqual(build({ flyer: { flyer: { enabled: true, distributionStartedDate: "2026-12-01" },
+      distribution: { started: true } } }, []).map(({ id, title, status }) => [id, title, status]), [
+      ["standard:flyer:distribution", "配布開始（チラシ未指定）", "complete"],
+      ["standard:flyer:flyer:distribution", "チラシ 配布開始", "complete"],
+    ]);
+    deepStrictEqual(build({ flyer: { distribution: { distributionStartDate: "2026-02-30", venue: true } } }, []), []);
+  });
   it("completes logistics and distribution from their own flags, keeping their planned dates", () => {
     const today = "2026-12-09";
     const record = (done) => project({
@@ -294,6 +321,7 @@ describe("production task adapter", () => {
     deepStrictEqual(enabled.filter((task) => task.flyerRecordId === "legacy-production-flyer").map((task) => task.id), [
       "standard:flyer:flyer:submission",
       "standard:flyer:flyer:delivery",
+      "standard:flyer:flyer:distribution",
     ]);
     strictEqual(enabled.filter((task) => task.id === "standard:flyer:flyer:submission").length, 1);
     strictEqual(enabled.find((task) => task.id === "standard:flyer:flyer:submission")?.title, "既存チラシ 入稿");
@@ -311,16 +339,18 @@ describe("production task adapter", () => {
     ];
     const tasks = buildProductionTaskViews(project({ flyer: { flyer: { enabled: false } } }), [], records);
     const recordTasks = tasks.filter((task) => task.flyerRecordId && task.flyerRecordId !== "legacy-production-flyer");
-    strictEqual(recordTasks.length, 4);
-    strictEqual(new Set(recordTasks.map((task) => task.id)).size, 4);
+    strictEqual(recordTasks.length, 6);
+    strictEqual(new Set(recordTasks.map((task) => task.id)).size, 6);
     strictEqual(recordTasks.every((task) => task.source === "standard" && task.section === "flyer"), true);
     strictEqual(recordTasks.every((task) => task.editTarget === "/projects/p1/production/flyer"), true);
     strictEqual(tasks.some((task) => task.id.includes("unused")), false);
     deepStrictEqual(recordTasks.map(({ id }) => id), [
       "standard:flyer:record:recruit:submission",
       "standard:flyer:record:recruit:delivery",
+      "standard:flyer:record:recruit:distribution",
       "standard:flyer:record:main:submission",
       "standard:flyer:record:main:delivery",
+      "standard:flyer:record:main:distribution",
     ]);
     const recruitSubmission = tasks.find((task) => task.id === "standard:flyer:record:recruit:submission");
     strictEqual(recruitSubmission?.title, "公募用チラシ 入稿");
@@ -342,8 +372,8 @@ describe("production task adapter", () => {
       flyer("main", { name: "本番チラシ" }),
       flyer("second", { name: "別チラシ" }),
     ]);
-    strictEqual(tasks.filter((task) => task.groupType === "flyer").length, 6);
-    strictEqual(tasks.filter((task) => task.groupType === "common").length, 5);
+    strictEqual(tasks.filter((task) => task.groupType === "flyer").length, 9);
+    strictEqual(tasks.filter((task) => task.groupType === "common").length, 4);
     strictEqual(tasks.filter((task) => task.groupType === "poster").length, 2);
     strictEqual(tasks.find((task) => task.id === "standard:flyer:poster:submission")?.status, "complete");
     strictEqual(tasks.find((task) => task.id === "standard:flyer:information:informationFinalized")?.status, "complete");
@@ -358,7 +388,7 @@ describe("production task adapter", () => {
     ]).filter((task) => task.groupType === "flyer");
     strictEqual(sortTasksByDeadline(tasks)[0]?.id, "standard:flyer:record:late:submission");
     strictEqual(getTaskDeadlineWarning(tasks.find((task) => task.id === "standard:flyer:record:late:submission"), "2026-10-02"), "overdue");
-    strictEqual(tasks.filter((task) => task.flyerRecordId === "no-date").length, 2);
+    strictEqual(tasks.filter((task) => task.flyerRecordId === "no-date").length, 3);
   });
 
   it("treats the reported delivered-only flyer as submitted without changing its deadline", () => {

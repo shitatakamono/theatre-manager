@@ -8,7 +8,7 @@ import {
   type FieldValue,
   type Firestore,
 } from "firebase/firestore";
-import { getPrintMilestoneCompletion } from "./flyers.ts";
+import { getPrintMilestoneCompletion, isFlyerDistributionStarted } from "./flyers.ts";
 import {
   buildProductionTaskViews,
   getFlyerRecordTaskId,
@@ -365,6 +365,7 @@ type FlyerTaskEventInput = {
   enabled: boolean;
   submissionDate?: string;
   deliveryDate?: string;
+  distributionStartedDate?: string;
 };
 
 export function buildFlyerTaskTransitionEvents(input: {
@@ -377,9 +378,10 @@ export function buildFlyerTaskTransitionEvents(input: {
   return ([
     ["submission", "入稿"],
     ["delivery", "納品"],
+    ["distribution", "配布開始"],
   ] as const).flatMap(([kind, label]) => {
-    const beforeDone = getPrintMilestoneCompletion(input.before, kind) !== "incomplete";
-    const afterDone = getPrintMilestoneCompletion(input.after, kind) !== "incomplete";
+    const beforeDone = kind === "distribution" ? isFlyerDistributionStarted(input.before) : getPrintMilestoneCompletion(input.before, kind) !== "incomplete";
+    const afterDone = kind === "distribution" ? isFlyerDistributionStarted(input.after) : getPrintMilestoneCompletion(input.after, kind) !== "incomplete";
     if (beforeDone === afterDone) return [];
     const beforeStatus: TaskEventStatus = beforeDone ? "completed" : "not_started";
     const afterStatus: TaskEventStatus = afterDone ? "completed" : "not_started";

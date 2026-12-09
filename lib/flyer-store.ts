@@ -10,6 +10,7 @@ import {
   getFlyerChangedFields,
   sortFlyers,
   type Flyer,
+  type FlyerDistributionChannels,
   type FlyerInput,
   type FlyerSides,
 } from "./flyers.ts";
@@ -67,6 +68,11 @@ function mapFlyer(snapshot: { id: string; data(): Record<string, unknown> }): Fl
     ...(optionalString(data, "submissionDate") ? { submissionDate: optionalString(data, "submissionDate") } : {}),
     ...(optionalString(data, "deliveryPlannedDate") ? { deliveryPlannedDate: optionalString(data, "deliveryPlannedDate") } : {}),
     ...(optionalString(data, "deliveryDate") ? { deliveryDate: optionalString(data, "deliveryDate") } : {}),
+    ...(optionalString(data, "distributionPlannedDate") ? { distributionPlannedDate: optionalString(data, "distributionPlannedDate") } : {}),
+    ...(optionalString(data, "distributionStartedDate") ? { distributionStartedDate: optionalString(data, "distributionStartedDate") } : {}),
+    ...(data.distributionChannels && typeof data.distributionChannels === "object" && !Array.isArray(data.distributionChannels)
+      ? { distributionChannels: data.distributionChannels as FlyerDistributionChannels } : {}),
+    ...(optionalString(data, "distributionNote") ? { distributionNote: optionalString(data, "distributionNote") } : {}),
     ...(optionalNumber(data, "printCost") !== undefined ? { printCost: optionalNumber(data, "printCost") } : {}),
     ...(optionalNumber(data, "order") !== undefined ? { order: optionalNumber(data, "order") } : {}),
     revision: normalizeRevision(data.revision),
@@ -101,6 +107,10 @@ function updateValues(values: FlyerInput) {
     submissionDate: values.submissionDate ?? deleteField(),
     deliveryPlannedDate: values.deliveryPlannedDate ?? deleteField(),
     deliveryDate: values.deliveryDate ?? deleteField(),
+    distributionPlannedDate: values.distributionPlannedDate ?? deleteField(),
+    distributionStartedDate: values.distributionStartedDate ?? deleteField(),
+    distributionChannels: values.distributionChannels ?? deleteField(),
+    distributionNote: values.distributionNote ?? deleteField(),
     printCost: values.printCost ?? deleteField(),
     order: values.order ?? deleteField(),
   };

@@ -1,4 +1,6 @@
-export type PrintItemManagement = {
+import type { FlyerDistribution } from "./flyers.ts";
+
+export type PrintItemManagement = FlyerDistribution & {
   name?: string;
   enabled?: boolean;
   size?: string;

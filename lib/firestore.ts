@@ -35,8 +35,10 @@ import {
 } from "./venue-management";
 import type {
   ManagedProductionSection,
+  PrintItemManagement,
   ProductionSectionDataMap,
 } from "./production-management";
+import { normalizeLegacyFlyerDistribution } from "./flyers";
 import type { ProjectMember, ProjectRole, UserProfile } from "./auth";
 import { removeUndefinedValues } from "./firestore-values";
 import { mergeBuiltInTaskCategories } from "./task-categories";
@@ -320,7 +322,9 @@ export async function updateProjectProductionBlock<
   activity?: ActivityWriteContext
 ) {
   const context = requireActivityContext(activity);
-  const cleanValue = removeUndefinedValues(value);
+  const cleanValue = removeUndefinedValues(section === "flyer" && block === "flyer" && value
+    ? normalizeLegacyFlyerDistribution(value as PrintItemManagement)
+    : value);
   const revisionKey: RevisionKey = section === "tickets" ? "ticket" : section;
   return runProjectRevisionTransaction({
     firestore: db,

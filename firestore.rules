@@ -506,11 +506,24 @@ service cloud.firestore {
           && request.resource.data[key].matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'));
     }
 
+    function validFlyerDistributionChannels(channels) {
+      return channels is map
+        && channels.keys().hasOnly(['venue', 'facilities', 'inserts', 'dm', 'performers', 'other'])
+        && channels.get('venue', false) is bool
+        && channels.get('facilities', false) is bool
+        && channels.get('inserts', false) is bool
+        && channels.get('dm', false) is bool
+        && channels.get('performers', false) is bool
+        && channels.get('other', '') is string
+        && channels.get('other', '').size() <= 200;
+    }
+
     function validFlyerData() {
       return request.resource.data.keys().hasOnly([
           'name', 'enabled', 'size', 'sides', 'quantity', 'printer',
           'submissionPlannedDate', 'submissionDate',
           'deliveryPlannedDate', 'deliveryDate', 'printCost', 'order',
+          'distributionPlannedDate', 'distributionStartedDate', 'distributionChannels', 'distributionNote',
           'revision', 'createdAt', 'updatedAt', 'createdByUid', 'updatedByUid'
         ])
         && request.resource.data.keys().hasAll([
@@ -535,6 +548,11 @@ service cloud.firestore {
         && validFlyerDateField('submissionDate')
         && validFlyerDateField('deliveryPlannedDate')
         && validFlyerDateField('deliveryDate')
+        && validFlyerDateField('distributionPlannedDate')
+        && validFlyerDateField('distributionStartedDate')
+        && validFlyerDistributionChannels(request.resource.data.get('distributionChannels', {}))
+        && request.resource.data.get('distributionNote', '') is string
+        && request.resource.data.get('distributionNote', '').size() <= 2000
         && (!request.resource.data.keys().hasAny(['printCost'])
           || (request.resource.data.printCost is int
             && request.resource.data.printCost >= 0
