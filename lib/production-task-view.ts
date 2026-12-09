@@ -209,7 +209,7 @@ function buildFlyerTasks(project: ProjectPerformanceRecord, projectFlyers: reado
       detailLabel: "掲載情報確認",
     }), groupType: "common" });
   }
-  tasks.push({ ...standardTask(project.id, "flyer", "distribution", "配布開始日", {
+  tasks.push({ ...standardTask(project.id, "flyer", "distribution", "配布開始", {
     status: booleanStatus(flyer.distribution?.started),
     dueDate: validDate(flyer.distribution?.distributionStartDate),
     note: text(flyer.distribution?.note),
