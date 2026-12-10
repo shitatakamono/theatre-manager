@@ -1,4 +1,5 @@
 import { LineProjectLinkError, type LineLinkOverview } from "./line-link-events.ts";
+import type { NotificationMatrix } from "../notification-recipients.ts";
 
 type Context = { params: Promise<{ projectId: string }> };
 
@@ -17,6 +18,7 @@ function identifier(value: unknown): string | null {
 export function createLineLinkEventHandlers(dependencies: {
   verifyIdToken: (token: string) => Promise<{ uid: string }>;
   list: (input: { uid: string; projectId: string }) => Promise<LineLinkOverview>;
+  listRecipients?: (input: { uid: string; projectId: string }) => Promise<NotificationMatrix>;
   repair: (input: { ownerUid: string; projectId: string; personId: string }) => Promise<unknown>;
 }) {
   async function authenticate(request: Request, context: Context) {
@@ -54,6 +56,9 @@ export function createLineLinkEventHandlers(dependencies: {
       const auth = await authenticate(request, context);
       if (auth instanceof Response) return auth;
       try {
+        if (new URL(request.url).searchParams.get("view") === "notification-recipients" && dependencies.listRecipients) {
+          return json(await dependencies.listRecipients(auth), 200);
+        }
         const { events, lineStatuses } = await dependencies.list(auth);
         return json({ events, lineStatuses }, 200);
       } catch (error) { return failure(error); }

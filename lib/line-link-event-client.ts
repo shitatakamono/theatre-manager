@@ -1,5 +1,6 @@
 import { auth } from "./firebase";
 import type { PersonLineStatus } from "./line-link-events";
+import type { NotificationMatrix } from "./notification-recipients";
 
 export type LineLinkHistoryItem = {
   id: string;
@@ -38,4 +39,11 @@ export async function repairLinePersonLink(projectId: string, personId: string):
     body: JSON.stringify({ personId }),
   });
   await read<{ success: true }>(response);
+}
+
+export async function getNotificationRecipients(projectId: string, signal: AbortSignal): Promise<NotificationMatrix> {
+  const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/line-link-events?view=notification-recipients`, {
+    headers: await authorizationHeader(), cache: "no-store", signal,
+  });
+  return read(response);
 }

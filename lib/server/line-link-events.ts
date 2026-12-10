@@ -142,6 +142,15 @@ async function finishDelivery(
   });
 }
 
+export async function readOwnerLineLinkRecipient(db: Firestore, uid: string): Promise<string | null> {
+  const integration = await db.collection("userIntegrations").doc(uid).collection("providers").doc("line").get();
+  const data = integration.data();
+  if (!integration.exists || data?.status !== "linked" || data.deliveryStatus === "unreachable"
+    || typeof data.lineUserId !== "string") return null;
+  const reverse = await db.collection("lineUserLinks").doc(getLineUserLinkId(data.lineUserId)).get();
+  return reverse.exists && reverse.data()?.uid === uid && reverse.data()?.lineUserId === data.lineUserId ? data.lineUserId : null;
+}
+
 export async function dispatchLineLinkEvent(input: {
   projectId: string;
   eventId: string;
@@ -165,17 +174,8 @@ export async function dispatchLineLinkEvent(input: {
     eventType: data.eventType === "relinked" ? "relinked" : "linked",
   });
   for (const owner of owners.docs) {
-    const integration = await db.collection("userIntegrations").doc(owner.id).collection("providers").doc("line").get();
-    const integrationData = integration.data();
-    if (!integration.exists || integrationData?.status !== "linked"
-      || integrationData?.deliveryStatus === "unreachable"
-      || typeof integrationData?.lineUserId !== "string") {
-      result.skippedCount += 1;
-      continue;
-    }
-    const reverse = await db.collection("lineUserLinks").doc(getLineUserLinkId(integrationData.lineUserId)).get();
-    if (!reverse.exists || reverse.data()?.uid !== owner.id
-      || reverse.data()?.lineUserId !== integrationData.lineUserId) {
+    const lineUserId = await readOwnerLineLinkRecipient(db, owner.id);
+    if (lineUserId === null) {
       result.skippedCount += 1;
       continue;
     }
@@ -189,7 +189,7 @@ export async function dispatchLineLinkEvent(input: {
     try {
       await (input.send ?? ((payload) => sendLinePushTextMessage({
         ...payload, accessToken: process.env.LINE_CHANNEL_ACCESS_TOKEN,
-      })) )({ lineUserId: integrationData.lineUserId, text: message, retryKey: claim.retryKey });
+      })) )({ lineUserId, text: message, retryKey: claim.retryKey });
       await finishDelivery(db, claim);
       result.sentCount += 1;
     } catch (error) {
@@ -270,7 +270,7 @@ export type LineLinkHistoryItem = {
   occurredAt: string;
 };
 
-async function requireOwner(db: Firestore, projectId: string, uid: string) {
+export async function requireOwner(db: Firestore, projectId: string, uid: string) {
   const member = await db.collection("projects").doc(projectId).collection("members").doc(uid).get();
   if (!member.exists || member.data()?.role !== "owner") throw new LineProjectLinkError("forbidden", 403);
 }

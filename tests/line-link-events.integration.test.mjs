@@ -8,6 +8,7 @@ const projectId = "line-link-event-project";
 const ownerUid = "line-event-owner";
 const viewerUid = "line-event-viewer";
 const lineUserId = `U${"a".repeat(32)}`;
+const collections = ["projects", "userIntegrations", "lineUserLinks", "lineNotificationDeliveries", "insertionShippingAlertSettings"];
 let db;
 let service;
 let accountLink;
@@ -37,19 +38,89 @@ before(async () => {
   db = getFirestore();
 });
 beforeEach(async () => {
-  for (const collection of ["projects", "userIntegrations", "lineUserLinks", "lineNotificationDeliveries"]) {
+  for (const collection of collections) {
     await db.recursiveDelete(db.collection(collection));
   }
   await seed();
 });
 after(async () => {
-  for (const collection of ["projects", "userIntegrations", "lineUserLinks", "lineNotificationDeliveries"]) {
+  for (const collection of collections) {
     await db.recursiveDelete(db.collection(collection));
   }
   await Promise.all(getApps().map((app) => deleteApp(app)));
 });
 
 describe("LINE project link repair and delivery", () => {
+  it("exposes the recipient matrix only to the project's owner without publishing ids or event history", async () => {
+    const { listNotificationRecipients } = await import("../lib/server/notification-recipients.ts");
+    const { createLineLinkEventHandlers } = await import("../lib/server/line-link-event-handler.ts");
+    const handlers = createLineLinkEventHandlers({
+      verifyIdToken: async (token) => ({ uid: token }),
+      list: () => { throw new Error("history must not be loaded"); },
+      listRecipients: (input) => listNotificationRecipients({ ...input, db }),
+      repair: service.repairProjectPersonLineLink,
+    });
+    const get = (uid, id = projectId) => handlers.GET(new Request("https://app.test?view=notification-recipients", {
+      headers: uid ? { Authorization: `Bearer ${uid}` } : {},
+    }), { params: Promise.resolve({ projectId: id }) });
+    await projectRef().collection("members").doc(ownerUid).update({ displayName: "公演管理者", email: "private@example.test" });
+    await db.doc("projects/other/members/" + ownerUid).set({ role: "owner" });
+    strictEqual((await get()).status, 401);
+    strictEqual((await get(viewerUid)).status, 403);
+    await projectRef().collection("members").doc(viewerUid).update({ role: "editor" });
+    strictEqual((await get(viewerUid)).status, 403);
+    strictEqual((await get(ownerUid, "other")).status, 403);
+    const response = await get(ownerUid);
+    strictEqual(response.status, 200);
+    strictEqual(response.headers.get("cache-control"), "no-store");
+    const raw = await response.text();
+    for (const privateValue of [ownerUid, viewerUid, lineUserId, "private@example.test", "LINE参加者", "person-a", '"events"']) {
+      strictEqual(raw.includes(privateValue), false);
+    }
+    deepStrictEqual(Object.keys(JSON.parse(raw)).sort(), ["rows", "shippingEnabled"]);
+  });
+
+  it("reflects current targeting, sender-specific link eligibility, failed settings, and removed people", async () => {
+    const { listNotificationRecipients } = await import("../lib/server/notification-recipients.ts");
+    const { countNotificationRecipients } = await import("../lib/notification-recipients.ts");
+    const { loadLineReminderPeople, loadLineReminderRecipients } = await import("../lib/server/line-rehearsal-reminder.ts");
+    const settings = db.doc("insertionShippingAlertSettings/" + projectId);
+    const person = projectRef().collection("people").doc("person-a");
+    const reverse = db.collection("lineUserLinks").doc(accountLink.getLineUserLinkId(lineUserId));
+    const matrix = () => listNotificationRecipients({ uid: ownerUid, projectId, db });
+    const participant = (result) => result.rows.find((row) => row.name === "参加者A");
+    await projectRef().collection("people").doc("unlinked").set({ displayName: "未連携", active: true });
+    await settings.set({ enabled: false, recipientUids: [viewerUid], changedAt: Timestamp.now() });
+    let result = await matrix();
+    strictEqual(result.shippingEnabled, false);
+    deepStrictEqual(participant(result).notifications.shipping, { target: true, status: "paused" });
+    strictEqual(result.rows.find((row) => row.name === "未連携").notifications.rehearsalReminder.status, "blocked");
+    await settings.update({ enabled: true });
+    result = await matrix();
+    deepStrictEqual(participant(result).notifications, {
+      rehearsalReminder: { target: true, status: "ready" }, rehearsalChange: { target: true, status: "ready" },
+      shipping: { target: true, status: "ready" }, lineLink: { target: false, status: "excluded" },
+    });
+    const loaded = await loadLineReminderRecipients(db, projectId, await loadLineReminderPeople(db, projectId));
+    strictEqual(countNotificationRecipients(result, "rehearsalReminder").ready, loaded.linked.length);
+    await projectRef().collection("participantLinkedUsers").doc(viewerUid).delete();
+    result = await matrix();
+    strictEqual(participant(result).notifications.rehearsalChange.status, "blocked");
+    strictEqual(participant(result).notifications.shipping.status, "ready");
+    await reverse.delete();
+    result = await matrix();
+    strictEqual(participant(result).line, "linked");
+    strictEqual(participant(result).notifications.shipping.status, "blocked");
+    await settings.update({ recipientUids: ["bad/id"] });
+    result = await matrix();
+    strictEqual(result.shippingEnabled, null);
+    deepStrictEqual(participant(result).notifications.shipping, { target: null, status: "unknown" });
+    await settings.update({ recipientUids: [] });
+    strictEqual(participant(await matrix()).notifications.shipping.status, "excluded");
+    await person.update({ active: false });
+    strictEqual(participant(await matrix()), undefined);
+  });
+
   it("returns only the statuses of active linked people to the owner", async () => {
     await Promise.all([
       projectRef().collection("people").doc("person-no-line").set({ active: true, linkedUserUid: "no-line-uid" }),

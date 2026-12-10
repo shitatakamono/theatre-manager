@@ -129,23 +129,28 @@ async function loadAttendance(db: Firestore, projectId: string, date: string): P
   });
 }
 
+export function lineReminderCandidates(people: readonly ReminderPerson[]) {
+  return new Map(people.flatMap((person) => person.linkedUserUid ? [[person.linkedUserUid, person] as const] : []));
+}
+
+export async function readRehearsalLineRecipient(db: Firestore, projectId: string, uid: string, personId: string) {
+  const [participantLink, integration] = await Promise.all([
+    db.collection("projects").doc(projectId).collection("participantLinkedUsers").doc(uid).get(),
+    db.collection("userIntegrations").doc(uid).collection("providers").doc("line").get(),
+  ]);
+  const data = integration.data();
+  const lineUserId = typeof data?.lineUserId === "string" ? data.lineUserId : "";
+  if (!participantLink.exists || participantLink.data()?.participantId !== personId
+    || !integration.exists || data?.provider !== "line" || data.status !== "linked" || !lineUserId) return null;
+  const reverse = await db.collection("lineUserLinks").doc(getLineUserLinkId(lineUserId)).get();
+  return reverse.exists && reverse.data()?.uid === uid && reverse.data()?.lineUserId === lineUserId ? lineUserId : null;
+}
+
 export async function loadLineReminderRecipients(db: Firestore, projectId: string, people: readonly ReminderPerson[]) {
-  const candidates = [...new Map(people.filter((person) => person.linkedUserUid)
-    .map((person) => [person.linkedUserUid!, person])).entries()];
   const linked: Array<{ uid: string; lineUserId: string }> = [];
-  for (const [uid, person] of candidates) {
-    const [participantLink, integration] = await Promise.all([
-      db.collection("projects").doc(projectId).collection("participantLinkedUsers").doc(uid).get(),
-      db.collection("userIntegrations").doc(uid).collection("providers").doc("line").get(),
-    ]);
-    const lineUserId = typeof integration.data()?.lineUserId === "string" ? integration.data()!.lineUserId : "";
-    if (!participantLink.exists || participantLink.data()?.participantId !== person.id
-      || !integration.exists || integration.data()?.provider !== "line"
-      || integration.data()?.status !== "linked" || !lineUserId) continue;
-    const reverse = await db.collection("lineUserLinks").doc(getLineUserLinkId(lineUserId)).get();
-    if (reverse.exists && reverse.data()?.uid === uid && reverse.data()?.lineUserId === lineUserId) {
-      linked.push({ uid, lineUserId });
-    }
+  for (const [uid, person] of lineReminderCandidates(people)) {
+    const lineUserId = await readRehearsalLineRecipient(db, projectId, uid, person.id);
+    if (lineUserId) linked.push({ uid, lineUserId });
   }
   return { linked };
 }

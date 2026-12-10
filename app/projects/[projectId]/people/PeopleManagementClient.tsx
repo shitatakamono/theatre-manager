@@ -48,6 +48,7 @@ import {
 import { lineLinkEventLabel, type PersonLineStatus } from "@/lib/line-link-events";
 import { SYSTEM_ROLE_LABELS } from "@/lib/management-view";
 import { useProjectAccess } from "../ProjectAccess";
+import { NotificationRecipientsPanel } from "./NotificationRecipientsPanel";
 import styles from "./people.module.css";
 
 function memberLabel(member: ProjectMember): string {
@@ -64,6 +65,8 @@ export function PeopleManagementClient({
   members: ProjectMember[];
 }) {
   const { canEdit, canManageMembers, actor } = useProjectAccess();
+  const [recipientView, setRecipientView] = useState<{ projectId: string; uid: string } | null>(null);
+  const showRecipients = canManageMembers && recipientView?.projectId === project.id && recipientView.uid === actor.uid;
   const [people, setPeople] = useState(initialPeople);
   const [editing, setEditing] = useState<ProjectPerson | null | undefined>(undefined);
   const [draft, setDraft] = useState<ManagedPersonInput>(EMPTY_MANAGED_PERSON_INPUT);
@@ -440,11 +443,16 @@ export function PeopleManagementClient({
   return <main className={styles.page}>
     <header className={styles.header}>
       <div><Link href={`/projects/${project.id}`}>← 公演トップ</Link><p>PEOPLE</p><h1>関係者管理</h1><span>公演に関わる人を登録し、SeisakuBoardへの招待と利用状況を管理します。</span></div>
-      <div className={styles.headerActions}>
+      {!showRecipients && <div className={styles.headerActions}>
         {canManageMembers && <button type="button" onClick={() => { setNewInviteOpen(true); setNewInviteName(""); setNewInvitePersonId(""); setInviteError(""); }}>新しい人を招待</button>}
         {canEdit && <button type="button" data-secondary onClick={openCreate}>その他の関係者を追加</button>}
-      </div>
+      </div>}
     </header>
+    {canManageMembers && <nav className={styles.viewTabs} aria-label="関係者管理の表示">
+      <button type="button" aria-pressed={!showRecipients} onClick={() => setRecipientView(null)}>関係者一覧</button>
+      <button type="button" aria-pressed={showRecipients} onClick={() => setRecipientView({ projectId: project.id, uid: actor.uid })}>通知対象一覧</button>
+    </nav>}
+    {showRecipients ? <NotificationRecipientsPanel key={JSON.stringify([project.id, actor.uid])} projectId={project.id} /> : <>
     {notice && <p className={styles.success} role="status">{notice}</p>}
     {reservationLoadError && <p className={styles.error} role="alert">{reservationLoadError}</p>}
     {inviteError && <p className={styles.errorNotice} role="alert">{inviteError}</p>}
@@ -643,5 +651,6 @@ export function PeopleManagementClient({
         </form>
       </section>
     </div>}
+    </>}
   </main>;
 }

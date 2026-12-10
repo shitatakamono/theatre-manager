@@ -33,7 +33,15 @@ export function parseShippingSettings(input: unknown): Settings {
   return { enabled: values.enabled, recipientUids: [...new Set(values.recipientUids)].sort() };
 }
 
-async function lineRecipient(db: Firestore, uid: string, tx?: Transaction): Promise<string | null> {
+export function shippingNotificationSettingsRef(db: Firestore, projectId: string) {
+  return db.collection(SETTINGS).doc(projectId);
+}
+
+export function isShippingNotificationMember(memberUids: unknown, uid: string, role: string) {
+  return Array.isArray(memberUids) && memberUids.includes(uid) && ["owner", "editor", "viewer"].includes(role);
+}
+
+export async function readShippingLineRecipient(db: Firestore, uid: string, tx?: Transaction): Promise<string | null> {
   const integrationRef = db.doc(`userIntegrations/${uid}/providers/line`);
   const integration = (await (tx ? tx.get(integrationRef) : integrationRef.get())).data();
   const lineId: unknown = integration?.lineUserId;
@@ -45,7 +53,7 @@ async function lineRecipient(db: Firestore, uid: string, tx?: Transaction): Prom
 
 export async function shippingSettings(db: Firestore, projectId: string, uid: string, next?: Settings) {
   const projectRef = db.collection("projects").doc(projectId);
-  const settingsRef = db.collection(SETTINGS).doc(projectId);
+  const settingsRef = shippingNotificationSettingsRef(db, projectId);
   const { settings, members } = await db.runTransaction(async (tx) => {
     const [project, owner] = await Promise.all([tx.get(projectRef), tx.get(projectRef.collection("members").doc(uid))]);
     const memberUids: unknown = project.data()?.memberUids;
@@ -53,7 +61,7 @@ export async function shippingSettings(db: Firestore, projectId: string, uid: st
       throw new ShippingSettingsError(403, "公演Ownerのみ設定できます。");
     }
     const [stored, directory] = await Promise.all([tx.get(settingsRef), tx.get(projectRef.collection("members"))]);
-    const members = directory.docs.filter((doc) => memberUids.includes(doc.id) && ["owner", "editor", "viewer"].includes(doc.get("role")))
+    const members = directory.docs.filter((doc) => isShippingNotificationMember(memberUids, doc.id, doc.get("role")))
       .map((doc) => ({ uid: doc.id, name: String(doc.get("displayName") || "表示名未設定") }));
     const current = (stored.data() as Settings | undefined) ?? defaults;
     if (!next) return { settings: current, members };
@@ -67,7 +75,7 @@ export async function shippingSettings(db: Firestore, projectId: string, uid: st
   });
   const directory = await Promise.all(members.map(async (member) => ({
     ...member,
-    lineStatus: await lineRecipient(db, member.uid).then((id) => id ? "linked" : "not_linked", () => "unknown"),
+    lineStatus: await readShippingLineRecipient(db, member.uid).then((id) => id ? "linked" : "not_linked", () => "unknown"),
   })));
   return { enabled: settings.enabled, recipientUids: settings.recipientUids.filter((id) => members.some((member) => member.uid === id)), members: directory };
 }
@@ -237,16 +245,15 @@ async function claimShippingAlert(
     if (expired) return stop("retry_window_closed", "failed_permanent");
     if ((previous?.attemptCount ?? 0) >= LINE_REHEARSAL_REMINDER_MAX_ATTEMPTS) return stop("retry_attempt_limit", "failed_permanent");
     const [settingsSnapshot, projectSnapshot, member] = await Promise.all([
-      tx.get(db.collection(SETTINGS).doc(projectId)), tx.get(project), tx.get(project.collection("members").doc(uid)),
+      tx.get(shippingNotificationSettingsRef(db, projectId)), tx.get(project), tx.get(project.collection("members").doc(uid)),
     ]);
     const settings = settingsSnapshot.data() as Settings | undefined;
     const projectData = projectSnapshot.data();
     if (!settings?.enabled) return stop("notifications_disabled");
     if (!settings.recipientUids.includes(uid)) return stop("recipient_removed");
     if ((settings.changedAt?.toMillis() ?? Infinity) > dueAt) return stop("settings_changed_after_cutoff");
-    if (!Array.isArray(projectData?.memberUids) || !projectData.memberUids.includes(uid)
-        || !["owner", "editor", "viewer"].includes(member.get("role"))) return stop("project_membership_removed");
-    const lineUserId = await lineRecipient(db, uid, tx);
+    if (!projectData || !isShippingNotificationMember(projectData.memberUids, uid, member.get("role"))) return stop("project_membership_removed");
+    const lineUserId = await readShippingLineRecipient(db, uid, tx);
     if (!lineUserId) return stop("line_unlinked");
     const destinationHash = digest(lineUserId);
     if (previous && (!previous.cases || !previous.messageHash || !previous.destinationHash)) return stop("retry_snapshot_missing");
