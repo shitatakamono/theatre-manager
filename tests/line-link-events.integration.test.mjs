@@ -51,6 +51,34 @@ after(async () => {
 });
 
 describe("LINE project link repair and delivery", () => {
+  it("classifies notification recipients by person ID and uses the existing people order", async () => {
+    const { listNotificationRecipients } = await import("../lib/server/notification-recipients.ts");
+    const { sortNotificationRecipients } = await import("../lib/notification-recipients.ts");
+    const people = projectRef().collection("people");
+    await Promise.all([
+      projectRef().update({
+        cast: [{ personId: "person-a", order: 1 }, { personId: "cast-b", order: 2 }],
+        staff: [{ role: "制作", order: 1, members: [{ personId: "staff-a" }, { personId: "person-a" }] }],
+      }),
+      people.doc("person-a").update({ displayName: "おおた" }),
+      people.doc("cast-b").set({ active: true, displayName: "あおき" }),
+      people.doc("staff-a").set({ active: true, displayName: "いのうえ" }),
+      people.doc("other").set({ active: true, displayName: "あおき" }),
+      people.doc("duplicate").set({ active: true, displayName: "あい", linkedUserUid: viewerUid }),
+      projectRef().collection("members").doc(ownerUid).update({ displayName: "うえだ" }),
+    ]);
+    const { rows } = await listNotificationRecipients({ uid: ownerUid, projectId, db });
+    const shape = (sort) => sortNotificationRecipients(rows, sort).map(({ name, group }) => [name, group]);
+    deepStrictEqual(shape("cast"), [
+      ["あおき", "cast"], ["おおた", "cast"], ["いのうえ", "staff"], ["あおき", "other"], ["うえだ", "account"],
+    ]);
+    deepStrictEqual(shape("people"), [
+      ["おおた", "cast"], ["あおき", "cast"], ["いのうえ", "staff"], ["あおき", "other"], ["うえだ", "account"],
+    ]);
+    strictEqual(rows.find(({ group }) => group === "account").peopleOrder, null);
+    strictEqual(rows.find(({ name }) => name === "おおた").notifications.rehearsalReminder.status, "ready");
+  });
+
   it("exposes the recipient matrix only to the project's owner without publishing ids or event history", async () => {
     const { listNotificationRecipients } = await import("../lib/server/notification-recipients.ts");
     const { createLineLinkEventHandlers } = await import("../lib/server/line-link-event-handler.ts");

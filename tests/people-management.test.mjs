@@ -10,6 +10,35 @@ import {
   normalizePeopleManagementListSort,
   sortManagedPeople,
 } from "../lib/people-management.ts";
+import { countNotificationRecipients, sortNotificationRecipients } from "../lib/notification-recipients.ts";
+
+it("orders the same notification rows in all four modes without changing counts", () => {
+  const sample = [
+    ["おおた", "cast", "linked", 0],
+    ["うえだ", "staff", "not_linked", 2],
+    ["あらい", "other", "not_linked", 3],
+    ["いのうえ", "cast", "not_linked", 1],
+    ["かとう", "cast", "unknown", 4],
+    ["えんどう", "account", "linked", null],
+  ];
+  const rows = sample.map(([name, group, line, peopleOrder]) => ({
+    name, group, line, peopleOrder, notifications: { rehearsalReminder: { target: group !== "account", status: line === "linked" && group !== "account" ? "ready" : line === "unknown" ? "unknown" : "blocked" } },
+  }));
+  const orders = {
+    cast: ["いのうえ", "おおた", "かとう", "うえだ", "あらい", "えんどう"],
+    name: ["あらい", "いのうえ", "うえだ", "えんどう", "おおた", "かとう"],
+    unlinked: ["いのうえ", "うえだ", "あらい", "かとう", "おおた", "えんどう"],
+    people: ["おおた", "いのうえ", "うえだ", "あらい", "かとう", "えんどう"],
+  };
+  for (const [sort, expected] of Object.entries(orders)) {
+    const sorted = sortNotificationRecipients(rows, sort);
+    deepStrictEqual(sorted.map(({ name }) => name), expected);
+    deepStrictEqual(new Set(sorted), new Set(rows));
+    deepStrictEqual(countNotificationRecipients({ rows: sorted }, "rehearsalReminder"),
+      { target: 5, unknownTarget: 0, ready: 1, unknown: 1 });
+  }
+  deepStrictEqual(rows.map(({ name }) => name), sample.map(([name]) => name));
+});
 
 const input = {
   displayName: " 田中 裕介 ",

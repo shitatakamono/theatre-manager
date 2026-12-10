@@ -148,12 +148,12 @@ export function getPersonAssociations(
   };
 }
 
-export function sortManagedPeople(
-  people: readonly ProjectPerson[],
+export function sortManagedPeople<Person extends Pick<ProjectPerson, "id" | "displayName">>(
+  people: readonly Person[],
   cast: readonly CastMember[],
   staff: readonly StaffRole[],
   sort: ManagedPeopleSort
-): ProjectPerson[] {
+): Person[] {
   if (sort === "name") {
     return [...people].sort((left, right) => (
       japaneseNameCollator.compare(left.displayName, right.displayName)
@@ -181,7 +181,7 @@ export function sortManagedPeople(
     nextStaffPosition += 1;
   }));
 
-  function roleRank(person: ProjectPerson): number {
+  function roleRank(person: Person): number {
     const association = associations.get(person.id)!;
     if (sort === "cast_order") {
       if (castPosition.has(person.id)) return 0;
@@ -206,7 +206,7 @@ export function sortManagedPeople(
     return 0;
   }
 
-  function listingPosition(person: ProjectPerson): number {
+  function listingPosition(person: Person): number {
     if (sort === "cast_order") {
       return castPosition.get(person.id) ?? staffPosition.get(person.id) ?? Number.MAX_SAFE_INTEGER;
     }

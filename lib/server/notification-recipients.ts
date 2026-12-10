@@ -1,5 +1,7 @@
 import type { Firestore } from "firebase-admin/firestore";
-import type { NotificationMatrix, RecipientCell } from "../notification-recipients.ts";
+import type { NotificationMatrix, RecipientCell, RecipientGroup } from "../notification-recipients.ts";
+import { getPersonAssociations, sortManagedPeople } from "../people-management.ts";
+import type { CastMember, StaffRole } from "../performance.ts";
 import { requireFirebaseUid } from "../line-account-link.ts";
 import { adminDb } from "./firebase-admin.ts";
 import {
@@ -38,6 +40,11 @@ export async function listNotificationRecipients(input: { uid: string; projectId
     })().catch(() => null),
   ]);
   const rehearsalPeople = lineReminderCandidates(people);
+  const cast: unknown = project.get("cast");
+  const staff: unknown = project.get("staff");
+  const castMembers = Array.isArray(cast) ? cast as CastMember[] : [];
+  const staffRoles = Array.isArray(staff) ? staff as StaffRole[] : [];
+  const peopleOrder = new Map(sortManagedPeople(people, castMembers, staffRoles, "cast_first").map((person, index) => [person.id, index]));
   const directory = new Map(members.docs.map((doc) => [doc.id, doc.data()]));
   const shippingUids = new Set(shipping?.recipientUids);
   const rows: Array<{ name: string; uid: string | null; personId: string | null }> = people.filter((person) =>
@@ -54,6 +61,8 @@ export async function listNotificationRecipients(input: { uid: string; projectId
   }
 
   async function readRow({ uid: user, personId, name }: typeof rows[number]): Promise<NotificationMatrix["rows"][number]> {
+    const association = personId === null ? null : getPersonAssociations(personId, name, castMembers, staffRoles);
+    const group: RecipientGroup = !association ? "account" : association.cast ? "cast" : association.staff ? "staff" : "other";
     const member = user ? directory.get(user) : undefined;
     const shippingTarget = user && isShippingNotificationMember(memberUids, user, member?.role)
       ? shipping ? shippingUids.has(user) : null
@@ -68,7 +77,10 @@ export async function listNotificationRecipients(input: { uid: string; projectId
       cell(shippingTarget, () => user && shipping?.hasCutoff ? readShippingLineRecipient(db, user) : Promise.resolve(null), shipping?.enabled ?? null),
       cell(member?.role === "owner", () => user ? readOwnerLineLinkRecipient(db, user) : Promise.resolve(null)),
     ]);
-    return { name, line, notifications: { rehearsalReminder: rehearsal, rehearsalChange: rehearsal, shipping: shippingCell, lineLink } };
+    return {
+      name, line, group, peopleOrder: personId === null ? null : peopleOrder.get(personId) ?? null,
+      notifications: { rehearsalReminder: rehearsal, rehearsalChange: rehearsal, shipping: shippingCell, lineLink },
+    };
   }
   const result: NotificationMatrix["rows"] = [];
   for (let offset = 0; offset < rows.length; offset += 20) {

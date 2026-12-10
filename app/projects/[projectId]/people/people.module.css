@@ -223,6 +223,17 @@
   cursor: default;
 }
 
+.recipientControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.recipientControls select {
+  min-height: 44px;
+}
+
 .recipientLegend {
   display: flex;
   flex-wrap: wrap;
@@ -303,6 +314,23 @@
 .recipientTable thead tr > :first-child,
 .recipientTable tfoot tr > :first-child {
   background: #eef5f0;
+}
+
+.recipientTable tr.recipientGroup > th {
+  position: static;
+  width: auto;
+  max-width: none;
+  padding-block: 0.35rem;
+  background: #f0f5f2;
+  box-shadow: none;
+  color: #385748;
+  font-size: 0.8rem;
+}
+
+.recipientGroup th > span {
+  position: sticky;
+  left: 0.7rem;
+  display: inline-block;
 }
 
 .recipientTable tfoot :is(th, td) {
