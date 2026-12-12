@@ -1404,13 +1404,15 @@ describe("attendance records", () => {
     }));
   });
 
-  it("denies deletion for every member role", async () => {
+  it("allows owner and editor to cancel attendance and denies unrelated accounts", async () => {
     const ownerDb = firestoreFor(ownerUid);
     await createAttendanceParticipant(ownerDb);
     await assertSucceeds(setDoc(attendanceRef(ownerDb), attendanceData(ownerUid)));
-    await assertFails(deleteDoc(attendanceRef(ownerDb)));
-    await assertFails(deleteDoc(attendanceRef(firestoreFor(editorUid))));
     await assertFails(deleteDoc(attendanceRef(firestoreFor(viewerUid))));
+    await assertFails(deleteDoc(attendanceRef(firestoreFor(outsiderUid))));
+    await assertSucceeds(deleteDoc(attendanceRef(firestoreFor(editorUid))));
+    await assertSucceeds(setDoc(attendanceRef(ownerDb), attendanceData(ownerUid)));
+    await assertSucceeds(deleteDoc(attendanceRef(ownerDb)));
   });
 
   it("allows a viewer to create and update only their linked active participant attendance", async () => {
@@ -1428,9 +1430,10 @@ describe("attendance records", () => {
       updatedAt: serverTimestamp(),
       updatedByUid: viewerUid,
     }));
+    await assertSucceeds(deleteDoc(selfRef));
   });
 
-  it("locks viewer creates and updates from ten days before while owner and editor remain allowed", async () => {
+  it("locks viewer creates, updates and cancellations from ten days before", async () => {
     const ownerDb = firestoreFor(ownerUid);
     await assertSucceeds(createLinkedParticipant(ownerDb, ownerUid, "viewer-participant", viewerUid));
     const viewerDb = firestoreFor(viewerUid);
@@ -1445,6 +1448,7 @@ describe("attendance records", () => {
       participantId: "viewer-participant",
       date: lockedDate,
     })));
+    await assertFails(deleteDoc(lockedRef));
     await assertFails(updateDoc(lockedRef, {
       publicNote: "期限後の本人更新",
       updatedAt: serverTimestamp(),
@@ -2117,4 +2121,22 @@ it("denies direct Drive folder and approval access to every project role", async
     await assertFails(deleteDoc(doc(db, ...path)));
     await assertFails(setDoc(doc(db, "driveFolderApprovals", projectId), { folders: [path.at(-1)] }));
   }
+});
+
+describe("project LINE digest internals", () => {
+  it("denies even a project owner direct access to settings, change history and deliveries", async () => {
+    const names = ["projectLineChangeSettings", "projectLineChangeEvents", "projectLineChangeBatches",
+      "projectLineChangeDeliveries", "projectLineChangeControl"];
+    const ownerDb = firestoreFor(ownerUid);
+    const outsiderDb = firestoreFor(outsiderUid);
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      for (const name of names) await setDoc(doc(context.firestore(), name, projectId), { projectId });
+    });
+    for (const name of names) {
+      await assertFails(getDoc(doc(ownerDb, name, projectId)));
+      await assertFails(getDoc(doc(outsiderDb, name, projectId)));
+      await assertFails(setDoc(doc(ownerDb, name, projectId), { projectId, forged: true }));
+      await assertFails(getDocs(collection(ownerDb, name)));
+    }
+  });
 });

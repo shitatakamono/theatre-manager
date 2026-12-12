@@ -1,5 +1,6 @@
 import {
   collection,
+  Timestamp,
   doc,
   getDocs,
   query,
@@ -127,6 +128,25 @@ function mapAttendanceRecord(snapshot: QueryDocumentSnapshot): AttendanceRecord 
 function sortAttendanceRecords(records: AttendanceRecord[]): AttendanceRecord[] {
   return records.sort((left, right) => left.date.localeCompare(right.date)
     || left.participantId.localeCompare(right.participantId));
+}
+
+export async function cancelProjectAttendanceRecord(
+  projectId: string,
+  record: AttendanceRecord,
+  firestore?: Firestore,
+): Promise<void> {
+  const database = await resolveFirestore(firestore);
+  const ref = doc(database, "projects", projectId, "attendanceRecords", buildAttendanceRecordId(record.date, record.participantId));
+  await runTransaction(database, async (transaction) => {
+    const stored = (await transaction.get(ref)).data();
+    if (!stored) return;
+    const sameVersion = record.updatedAt instanceof Timestamp
+      ? stored.updatedAt instanceof Timestamp && stored.updatedAt.isEqual(record.updatedAt)
+      : stored.updatedAt == null && stored.status === record.status && stored.availableFrom === record.availableFrom
+        && stored.availableUntil === record.availableUntil && (stored.publicNote ?? "") === record.publicNote;
+    if (!sameVersion) throw new Error("出欠が更新されました。最新の出欠を読み込んでから、もう一度取り消してください。");
+    transaction.delete(ref);
+  });
 }
 
 export async function getProjectAttendanceRecords(

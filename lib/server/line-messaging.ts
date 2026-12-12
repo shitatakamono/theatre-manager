@@ -12,17 +12,20 @@ export class LineMessagingError extends Error {
   readonly code: LineMessagingErrorCode;
   readonly status: number;
   readonly lineStatus: number | null;
+  readonly monthlyLimit: boolean;
 
   constructor(
     code: LineMessagingErrorCode,
     status: number,
-    lineStatus: number | null = null
+    lineStatus: number | null = null,
+    monthlyLimit = false
   ) {
     super("LINEへのメッセージ送信に失敗しました");
     this.name = "LineMessagingError";
     this.code = code;
     this.status = status;
     this.lineStatus = lineStatus;
+    this.monthlyLimit = monthlyLimit;
   }
 }
 
@@ -59,7 +62,9 @@ async function lineRequest(input: {
     throw new LineMessagingError("line_authentication_failed", 502, response.status);
   }
   if (response.status === 429) {
-    throw new LineMessagingError("line_rate_limited", 503, response.status);
+    const body = await response.json().catch(() => null);
+    const monthlyLimit = typeof body?.message === "string" && /monthly limit/i.test(body.message);
+    throw new LineMessagingError("line_rate_limited", 503, response.status, monthlyLimit);
   }
   if (response.status >= 500) {
     throw new LineMessagingError("line_server_error", 503, response.status);

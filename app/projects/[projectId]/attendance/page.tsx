@@ -4,6 +4,7 @@ import Link from "next/link";
 import { use, useEffect, useMemo, useState } from "react";
 import { useAuth } from "@/app/AuthProvider";
 import {
+  cancelProjectAttendanceRecord,
   getProjectAttendanceRecords,
   upsertProjectAttendanceRecords,
   type AttendanceRecord,
@@ -169,6 +170,27 @@ export default function AttendancePage({ params }: { params: Promise<{ projectId
     } : { status, availableFrom: null, availableUntil: null });
   }
 
+  async function cancelAttendance(record: AttendanceRecord) {
+    const { date } = record;
+    if (selfParticipant?.id !== record.participantId || saving || (viewerLockApplies && isSelfAttendanceLocked(date, new Date()))) return;
+    if (!window.confirm(`${formatDate(date)}の出欠登録を取り消しますか？`)) return;
+    setSaving(true);
+    setSaveError("");
+    setNotice("");
+    try {
+      await cancelProjectAttendanceRecord(projectId, record);
+      const attendanceItems = await getProjectAttendanceRecords(projectId);
+      setRecords(attendanceItems);
+      const current = buildAttendanceDrafts(days, selfParticipant.id, attendanceItems);
+      setDrafts((previous) => ({ ...previous, [date]: current[date] }));
+      setNotice("出欠登録を取り消しました。");
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : "出欠登録を取り消せませんでした。");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function saveAll() {
     if (!profile || !selfParticipant || !selfParticipant.active || !selfParticipant.attendanceTarget || saving) return;
     setSaving(true);
@@ -221,6 +243,7 @@ export default function AttendancePage({ params }: { params: Promise<{ projectId
                   const draft = drafts[day.date] ?? { status: null, availableFrom: null, availableUntil: null, publicNote: "" };
                   const emptyLabel = participationMode === "optional_staff" ? "参加予定なし" : "未回答";
                   const locked = viewerLockApplies && isSelfAttendanceLocked(day.date, currentTime);
+                  const savedRecord = records.find((record) => record.date === day.date && record.participantId === selfParticipant?.id);
                   return <article className={styles.card} data-locked={locked} data-status={draft.status ?? (participationMode === "optional_staff" ? "optional" : "unanswered")} key={day.date}>
                     <div className={styles.cardHeader}><div><h3>{formatDate(day.date)}</h3><span>{draft.status ? STATUS_LABELS[draft.status] : emptyLabel}</span></div><ul>{day.rehearsals.map((rehearsal) => <li key={rehearsal.id}>{formatRehearsalDayItem(rehearsal)}{rehearsal.venue ? ` / ${rehearsal.venue}` : ""}</li>)}</ul></div>
                     {viewerLockApplies && <div className={styles.deadline}><span>変更期限：{formatDate(getAttendanceLastEditableDate(day.date))}</span>{locked && <strong>10日前を過ぎたため変更できません。<br />変更が必要な場合は、制作担当者へLINE等でご連絡ください。</strong>}</div>}
@@ -232,6 +255,9 @@ export default function AttendancePage({ params }: { params: Promise<{ projectId
                     </div>}
                     <label className={styles.noteField}><span>公開備考</span><textarea disabled={locked || draft.status === null} maxLength={2000} rows={2} value={draft.publicNote} onChange={(event) => patchDraft(day.date, { publicNote: event.target.value })} placeholder={draft.status === null ? "先に出欠を選択してください" : "参加者全員に公開されます"} /></label>
                     {!locked && draft.status === null && <small className={styles.noteHint}>参加・不参加・未定を選択すると備考を入力できます。</small>}
+                    {!locked && savedRecord && (
+                      <button type="button" className="min-h-11 px-2 text-sm underline" disabled={saving} onClick={() => void cancelAttendance(savedRecord)}>出欠登録を取り消す</button>
+                    )}
                   </article>;
                 })}</div></>}
           {notice && <p className={styles.success} role="status">{notice}</p>}

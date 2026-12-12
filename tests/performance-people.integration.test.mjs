@@ -6,6 +6,7 @@ import { collection, doc, getDoc, getDocs, setDoc } from "firebase/firestore";
 import { upsertProjectAttendanceRecord } from "../lib/attendance.ts";
 import { buildAttendanceManagementMatrix } from "../lib/attendance-management.ts";
 import { findSelfParticipant } from "../lib/attendance-view.ts";
+import { getTokyoDate } from "../lib/line-rehearsal-reminder.ts";
 import { getProjectAttendanceParticipants } from "../lib/people.ts";
 import { createProjectPerson, setProjectPersonEnded, updateProjectPerson } from "../lib/people-management.ts";
 import { preparePerformancePeopleForSave } from "../lib/performance-people.ts";
@@ -517,19 +518,20 @@ describe("performance people atomic writes", () => {
       ownerDb
     );
     const attendancePeople = await getProjectAttendanceParticipants(projectId, ownerDb);
-    strictEqual(buildAttendanceManagementMatrix(attendancePeople, [{ date: "2026-11-15" }], []).length, 1);
+    const date = getTokyoDate(new Date(Date.now() + 11 * 24 * 60 * 60 * 1000));
+    strictEqual(buildAttendanceManagementMatrix(attendancePeople, [{ date }], []).length, 1);
     strictEqual(findSelfParticipant(attendancePeople, viewerUid)?.id, "person-linked");
 
     const viewerDb = firestoreFor(viewerUid);
     await upsertProjectAttendanceRecord(projectId, {
       participantId: "person-linked",
-      date: "2026-11-15",
+      date,
       status: "absent",
       availableFrom: null,
       availableUntil: null,
       publicNote: "",
     }, viewerUid, viewerDb);
-    strictEqual((await getDoc(doc(viewerDb, "projects", projectId, "attendanceRecords", "2026-11-15_person-linked"))).exists(), true);
+    strictEqual((await getDoc(doc(viewerDb, "projects", projectId, "attendanceRecords", `${date}_person-linked`))).exists(), true);
   });
 
   it("ends and restores a person without deleting related records or links", async () => {

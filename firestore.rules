@@ -1239,7 +1239,9 @@ service cloud.firestore {
             || (isOwnActiveParticipant(projectId, request.resource.data.participantId)
               && beforeSelfAttendanceDeadline(request.resource.data.date)))
           && validAttendanceUpdate(projectId, recordId);
-        allow delete: if false;
+        allow delete: if canEdit(projectId)
+          || (isOwnActiveParticipant(projectId, resource.data.participantId)
+            && beforeSelfAttendanceDeadline(resource.data.date));
       }
 
       match /activityLogs/{logId} {
@@ -1284,6 +1286,27 @@ service cloud.firestore {
     // カテゴリは現行の全公演共通マスタ。Phase 1では認証済みユーザーが管理する。
     match /categories/{categoryId} {
       allow read, write: if signedIn();
+    }
+
+    // Project LINE digest settings and work queues are Admin SDK only.
+    match /projectLineChangeSettings/{projectId} {
+      allow read, write: if false;
+    }
+
+    match /projectLineChangeEvents/{eventId} {
+      allow read, write: if false;
+    }
+
+    match /projectLineChangeBatches/{batchId} {
+      allow read, write: if false;
+    }
+
+    match /projectLineChangeDeliveries/{deliveryId} {
+      allow read, write: if false;
+    }
+
+    match /projectLineChangeControl/{controlId} {
+      allow read, write: if false;
     }
 
     match /{document=**} {

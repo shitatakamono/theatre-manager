@@ -31,6 +31,54 @@
   ],
   "fieldOverrides": [
     {
+      "collectionGroup": "projectLineChangeEvents",
+      "fieldPath": "expiresAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "projectLineChangeBatches",
+      "fieldPath": "expiresAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "projectLineChangeDeliveries",
+      "fieldPath": "expiresAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "projectLineChangeEvents",
+      "fieldPath": "before",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "projectLineChangeEvents",
+      "fieldPath": "after",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "projectLineChangeEvents",
+      "fieldPath": "rehearsals",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "projectLineChangeDeliveries",
+      "fieldPath": "text",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "projectLineChangeDeliveries",
+      "fieldPath": "categories",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "projectLineChangeDeliveries",
+      "fieldPath": "recipientHash",
+      "indexes": []
+    },
+    {
       "collectionGroup": "memberInvites",
       "fieldPath": "email",
       "indexes": [

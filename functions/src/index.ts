@@ -1,7 +1,7 @@
 import { getApps, initializeApp } from "firebase-admin/app";
 import { Timestamp } from "firebase-admin/firestore";
 import { logger } from "firebase-functions";
-import { defineSecret } from "firebase-functions/params";
+import { defineSecret, defineString } from "firebase-functions/params";
 import { setGlobalOptions } from "firebase-functions/v2";
 import {
   onDocumentCreated,
@@ -48,6 +48,9 @@ import {
   runRehearsalChangeNotifications,
 } from "../../lib/server/line-rehearsal-change";
 
+import { prepareProjectLineChanges, sendDueProjectLineChanges } from "../../lib/server/project-line-change-delivery";
+import { projectLineActivation, recordProjectLineChange, type ChangeKind } from "../../lib/server/project-line-change-events";
+
 if (getApps().length === 0) initializeApp();
 
 // Firestore is in nam5. us-central1 is the closest supported Functions region.
@@ -66,6 +69,7 @@ const googleCalendarWorkerSecrets = [
   defineSecret("GOOGLE_CALENDAR_TOKEN_ENCRYPTION_KEY"),
 ];
 const lineChannelAccessToken = defineSecret("LINE_CHANNEL_ACCESS_TOKEN");
+const projectLineActiveFrom = defineString("PROJECT_LINE_CHANGES_ACTIVE_FROM", { default: "" });
 
 function timestampMillis(value: unknown): number | null {
   return value instanceof Timestamp ? value.toMillis() : null;
@@ -430,4 +434,59 @@ export const retryRehearsalChangeLineNotifications = onSchedule(
       retryCount: result.retryCount,
     });
   }
+);
+
+function watchProjectLineChanges(collection: string, kind: ChangeKind) {
+  return onDocumentWritten({ document: `${PROJECT_DOCUMENT}/${collection}/{targetId}`, retry: true }, async (event) => {
+    if (!event.data) return;
+    const activation = projectLineActivation(projectLineActiveFrom.value());
+    if (activation === null) return;
+    const eventTime = Date.parse(event.time);
+    const fraction = event.time.match(/\.(\d+)(?:Z|[+-])/i)?.[1] ?? "";
+    const occurredAt = event.data.after.updateTime ?? new Timestamp(
+      Math.floor(eventTime / 1000), Math.floor(Number(fraction.padEnd(9, "0").slice(0, 9)) / 1000) * 1000,
+    );
+    await recordProjectLineChange({
+      db: adminDb, activation, kind, occurredAt, eventId: event.id,
+      projectId: event.params.projectId, targetId: event.params.targetId,
+      before: event.data.before.data(), after: event.data.after.data(),
+    });
+  });
+}
+
+export const onInsertionInformationChanged = watchProjectLineChanges("externalPerformances", "insertion");
+export const onAttendanceRecordChanged = watchProjectLineChanges("attendanceRecords", "attendance");
+
+async function runProjectLineSchedule(scheduleTime: string) {
+  const activation = projectLineActivation(projectLineActiveFrom.value());
+  if (activation === null) return;
+  const scheduledAt = Date.parse(scheduleTime);
+  if (!Number.isFinite(scheduledAt)) throw new Error("invalid_project_line_schedule_time");
+  const preparation = await prepareProjectLineChanges({
+    db: adminDb, activation, scheduledAt, appUrl: "https://seisakuboard.geki-curry.com",
+  }).catch(() => ({ batches: 0, preparationErrors: 1 }));
+  const deliveries = await sendDueProjectLineChanges({
+    db: adminDb, activation,
+    send: (payload) => sendLinePushTextMessage({ ...payload, accessToken: lineChannelAccessToken.value() }),
+  });
+  const summary = { ...preparation, ...deliveries };
+  if (summary.preparationErrors || deliveries.processing_error) {
+    logger.error("project_line_change_notifications", summary);
+  } else {
+    logger.info("project_line_change_notifications", summary);
+  }
+}
+
+const projectLineScheduleOptions = {
+  timeZone: "Asia/Tokyo",
+  timeoutSeconds: 540,
+  secrets: [lineChannelAccessToken],
+};
+export const sendDailyProjectLineChanges = onSchedule(
+  { ...projectLineScheduleOptions, schedule: "0 20 * * *" },
+  (event) => runProjectLineSchedule(event.scheduleTime),
+);
+export const retryDailyProjectLineChanges = onSchedule(
+  { ...projectLineScheduleOptions, schedule: "*/10 * * * *" },
+  (event) => runProjectLineSchedule(event.scheduleTime),
 );

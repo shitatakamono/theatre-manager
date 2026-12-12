@@ -26,6 +26,7 @@ import {
 } from "@/lib/rehearsal-participation";
 import { useProjectAccess } from "../ProjectAccess";
 import { PerformanceExport } from "./PerformanceExport";
+import { ProjectLineSettingsPanel } from "./ProjectLineSettingsPanel";
 import {
   calculateTotalSeats,
   formatPerformanceDate,
@@ -275,7 +276,7 @@ export function PerformanceInfoClient({
   project: ProjectPerformanceRecord;
   initialPeople: ProjectPerson[];
 }) {
-  const { canEdit, legacyAccess, actor } = useProjectAccess();
+  const { canEdit, legacyAccess, actor, role } = useProjectAccess();
   const [data, setData] = useState<ProjectPerformanceData>(() =>
     normalizePerformanceData(project.data)
   );
@@ -573,6 +574,7 @@ export function PerformanceInfoClient({
         {PERFORMANCE_INFORMATION_SECTIONS.map((link) => (
           <a key={link.id} href={`#${link.id}`}>{link.label}</a>
         ))}
+        {role === "owner" && <a href="#line-notification-settings">LINE通知設定</a>}
       </nav>
 
       <div className={styles.dashboard}>
@@ -761,6 +763,7 @@ export function PerformanceInfoClient({
           </aside>
         </div>
       )}
+      <ProjectLineSettingsPanel projectId={project.id} />
     </main>
   );
 

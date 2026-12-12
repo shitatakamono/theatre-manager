@@ -5,6 +5,7 @@ import { use, useEffect, useMemo, useState } from "react";
 import { useAuth } from "@/app/AuthProvider";
 import type { ProjectMember } from "@/lib/auth";
 import {
+  cancelProjectAttendanceRecord,
   getProjectAttendanceRecords,
   upsertProjectAttendanceRecord,
   type AttendanceRecord,
@@ -181,6 +182,22 @@ export default function AttendanceManagePage({ params }: { params: Promise<{ pro
     setFormError("");
   }
 
+  async function cancelAttendance() {
+    if (!editing?.record || !canEdit || saving || !window.confirm("この出欠登録を取り消しますか？")) return;
+    setSaving(true);
+    setFormError("");
+    try {
+      await cancelProjectAttendanceRecord(projectId, editing.record);
+      setRecords(await getProjectAttendanceRecords(projectId));
+      setEditing(null);
+      setNotice(`${editing.participant.displayName}さんの${formatDate(editing.date)}の出欠登録を取り消しました`);
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : "出欠登録を取り消せませんでした。");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!editing || !profile || !canEdit || saving) return;
@@ -267,7 +284,11 @@ export default function AttendanceManagePage({ params }: { params: Promise<{ pro
           <label className={styles.noteField}><span>公開備考</span><textarea disabled={draft.status === null} maxLength={2000} rows={4} value={draft.publicNote} onChange={(event) => setDraft((current) => ({ ...current, publicNote: event.target.value }))} /></label>
           {editing.record && <dl className={styles.updated}><div><dt>最終更新者</dt><dd>{memberName(memberByUid.get(editing.record.updatedByUid), editing.record.updatedByUid)}</dd></div><div><dt>最終更新日時</dt><dd>{formatUpdatedAt(editing.record.updatedAt)}</dd></div></dl>}
           {(formError || (draft.status === "attending" && draftError)) && <p className={styles.formError} role="alert">{formError || draftError}</p>}
-          <footer><button type="button" onClick={() => setEditing(null)}>キャンセル</button><button type="submit" disabled={saving || draftError !== null}>{saving ? "保存中…" : "保存"}</button></footer>
+          <footer>
+            {editing.record && <button type="button" disabled={saving} onClick={() => void cancelAttendance()}>出欠登録を取り消す</button>}
+            <button type="button" disabled={saving} onClick={() => setEditing(null)}>キャンセル</button>
+            <button type="submit" disabled={saving || draftError !== null}>{saving ? "保存中…" : "保存"}</button>
+          </footer>
         </form>
       </section>
     </div>}

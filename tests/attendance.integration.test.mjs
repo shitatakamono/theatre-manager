@@ -1,9 +1,10 @@
 import { readFile } from "node:fs/promises";
-import { deepStrictEqual, strictEqual } from "node:assert/strict";
+import { deepStrictEqual, rejects, strictEqual } from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { initializeTestEnvironment } from "@firebase/rules-unit-testing";
 import { collection, doc, getDoc, getDocs, setDoc } from "firebase/firestore";
 import {
+  cancelProjectAttendanceRecord,
   getParticipantAttendanceRecords,
   getProjectAttendanceRecords,
   upsertProjectAttendanceRecord,
@@ -99,6 +100,24 @@ describe("attendance transactions", () => {
       "2026-11-04_participant-a",
     ]);
     strictEqual((await getDoc(doc(db, "projects", projectId, "attendanceRecords", results[0].id))).exists(), true);
+  });
+
+  it("cancels a viewer answer without erasing another person's newer edit", async () => {
+    const viewerDb = firestoreFor(viewerUid);
+    const ownerDb = firestoreFor(ownerUid);
+    const input = {
+      participantId: participantA, date: tokyoDateAfter(11),
+      status: "absent", availableFrom: null, availableUntil: null, publicNote: "",
+    };
+    await upsertProjectAttendanceRecord(projectId, input, viewerUid, viewerDb);
+    const [outdated] = await getParticipantAttendanceRecords(projectId, participantA, viewerDb);
+    await upsertProjectAttendanceRecord(projectId, { ...input, status: "tentative" }, ownerUid, ownerDb);
+    await rejects(cancelProjectAttendanceRecord(projectId, outdated, viewerDb), /出欠が更新されました/);
+    const [latest] = await getParticipantAttendanceRecords(projectId, participantA, viewerDb);
+    strictEqual(latest.status, "tentative");
+    await cancelProjectAttendanceRecord(projectId, latest, viewerDb);
+    await cancelProjectAttendanceRecord(projectId, latest, ownerDb);
+    strictEqual((await getParticipantAttendanceRecords(projectId, participantA, viewerDb)).length, 0);
   });
 
   it("reuses the Phase 3C upsert boundary for viewer self-entry", async () => {
