@@ -107,6 +107,7 @@ function OwnerLineSettings({ projectId }: { projectId: string }) {
     {view && <form onSubmit={(event) => { event.preventDefault(); void save(); }}>
       {fields(null, "折り込み情報変更通知")}
       <h3>稽古出欠変更通知</h3>
+      <p className={styles.muted}>「その他」の自由入力区分は、名称を変更すると通知先が初期設定に戻ります。</p>
       {view.categories.map(({ id, label }) => <details key={id} className={styles.category}>
         <summary>{label}<small>通知先 {lineRecipientSelections(draft, id).length}件</small></summary>
         {fields(id, `${label}の通知先`)}

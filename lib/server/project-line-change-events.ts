@@ -12,6 +12,7 @@ export const CHANGE_EVENTS = "projectLineChangeEvents";
 export const TOKYO_DAY_MS = 86_400_000;
 const CUTOFF_UTC_MS = 11 * 3_600_000;
 export const EVENT_RETENTION_MS = 30 * TOKYO_DAY_MS;
+const HISTORICAL_READ_LIMIT_MS = 55 * 60_000;
 
 export const digestId = (value: string) => createHash("sha256").update(value).digest("hex");
 const stringValue = (value: unknown) => typeof value === "string" ? value.trim() : "";
@@ -46,6 +47,7 @@ export type ChangeEvent = {
   after: ChangeValues | null;
   participantName: string;
   rehearsals: RehearsalContext[];
+  contextUnavailable?: true;
 };
 
 const protectedValue = (value: unknown) => stringValue(value) ? digestId(stringValue(value)) : "";
@@ -157,10 +159,7 @@ async function attendanceContext(db: Firestore, projectId: string, data: Documen
       rehearsals: scopeAttendanceRehearsals(values, rehearsals, projectDoc.get("cast") ?? [], projectDoc.get("staff") ?? []),
     };
   };
-  // The historical read is limited to an hour. For old trigger retries use the
-  // current schedule and still evaluate the cutoff against the original change.
-  return db.runTransaction(context, Date.now() - changedAt.toMillis() < 55 * 60_000
-    ? { readOnly: true, readTime: changedAt } : { readOnly: true });
+  return db.runTransaction(context, { readOnly: true, readTime: changedAt });
 }
 
 export async function recordProjectLineChange(input: {
@@ -176,18 +175,18 @@ export async function recordProjectLineChange(input: {
   const ref = input.db.collection(CHANGE_EVENTS).doc(digestId(`${input.kind}:${input.eventId}`));
   if ((await ref.get()).exists) return;
   const source = input.after ?? input.before;
-  const context = input.kind === "attendance" && source
+  // A current rehearsal can have a different category or participant scope.
+  // Keep an audit event, but never infer a recipient from that current data.
+  const context = input.kind === "attendance" && source && Date.now() - time < HISTORICAL_READ_LIMIT_MS
     ? await attendanceContext(input.db, input.projectId, source, input.occurredAt) : null;
   const event: ChangeEvent = {
     eventId: input.eventId, projectId: input.projectId, targetId: input.targetId, kind: input.kind,
     occurredAt: input.occurredAt, action: before === null ? "create" : after === null ? "delete" : "update",
     before, after, participantName: context?.participantName ?? "", rehearsals: context?.rehearsals ?? [],
+    ...(input.kind === "attendance" && !context ? { contextUnavailable: true as const } : {}),
   };
   try {
-    await ref.create({
-      ...event, recordedAt: FieldValue.serverTimestamp(),
-      expiresAt: Timestamp.fromMillis(time + EVENT_RETENTION_MS),
-    });
+    await ref.create({ ...event, recordedAt: FieldValue.serverTimestamp() });
   } catch (error) {
     if ((error as { code?: unknown }).code !== 6) throw error;
   }

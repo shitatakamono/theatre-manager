@@ -34,7 +34,6 @@ async function prepareBatch(db: Firestore, projectId: string, kind: ChangeKind, 
   const batch = db.collection(CHANGE_BATCHES).doc(batchId);
   if ((await batch.get()).exists) return;
   const rows = summarizeProjectLineChanges(events);
-  const expiresAt = Timestamp.fromMillis(cutoff + EVENT_RETENTION_MS);
   const audience = rows.length
     ? await db.runTransaction((tx) => readProjectLineAudience(db, projectId, tx), { readOnly: true })
     : null;
@@ -61,20 +60,26 @@ async function prepareBatch(db: Firestore, projectId: string, kind: ChangeKind, 
           text: buildProjectLineText(audience.name, kind, changes, url), retryKey: randomUUID(),
           attempts: 0, nextAttemptAt: Timestamp.fromMillis(cutoff), status: "pending",
         };
-        await createOnce(db.collection(CHANGE_DELIVERIES).doc(digestId(JSON.stringify([batchId, uid]))), { ...delivery, expiresAt });
+        await createOnce(db.collection(CHANGE_DELIVERIES).doc(digestId(JSON.stringify([batchId, uid]))), delivery);
       }));
     }
   }
-  await createOnce(batch, { projectId, kind, cutoff, eventCount: events.length, changeCount: rows.length, recipientCount: byUid.size, expiresAt });
+  await createOnce(batch, {
+    projectId, kind, cutoff, eventCount: events.length, changeCount: rows.length, recipientCount: byUid.size,
+    unresolvedAttendanceEvents: events.filter(({ contextUnavailable }) => contextUnavailable).length,
+  });
 }
 
-export async function prepareProjectLineChanges(input: { db: Firestore; activation: number; scheduledAt: number; appUrl: string }) {
-  const { db, activation, appUrl } = input;
+export async function prepareProjectLineChanges(input: {
+  db: Firestore; activation: number; scheduledAt: number; appUrl: string; clock?: () => number;
+}) {
+  const { db, activation, appUrl, clock = Date.now } = input;
   const end = latestTokyoCutoff(input.scheduledAt);
   const cursor = db.collection(CONTROL).doc("daily");
-  let start = Math.max((await cursor.get()).get("lastCutoff") ?? activation, end - EVENT_RETENTION_MS, activation);
+  let start = Math.max((await cursor.get()).get("lastCutoff") ?? activation, activation);
   let batches = 0;
   let preparationErrors = 0;
+  let unresolvedAttendanceEvents = 0;
   for (let windows = 0; start < end && windows < 7; windows++) {
     const cutoff = latestTokyoCutoff(start) + TOKYO_DAY_MS;
     // Immutable server timestamps form half-open windows. A trigger recorded
@@ -86,6 +91,7 @@ export async function prepareProjectLineChanges(input: { db: Firestore; activati
     for (const doc of docs.docs) {
       const event = doc.data() as ChangeEvent;
       if (event.occurredAt.toMillis() < activation) continue;
+      if (event.contextUnavailable) unresolvedAttendanceEvents++;
       const key = JSON.stringify([event.projectId, event.kind]);
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key)!.push(event);
@@ -101,12 +107,21 @@ export async function prepareProjectLineChanges(input: { db: Firestore; activati
     }
     // Other projects can still send while this window waits for recovery.
     if (preparationErrors) break;
+    // A window is replayable until its cursor is committed. At this point
+    // each batch and all pending deliveries are durable, so events can expire.
+    const pendingRetention = docs.docs.filter((doc) => !doc.get("expiresAt"));
+    const expiresAt = Timestamp.fromMillis(clock() + EVENT_RETENTION_MS);
+    for (let offset = 0; offset < pendingRetention.length; offset += 400) {
+      const writes = db.batch();
+      for (const event of pendingRetention.slice(offset, offset + 400)) writes.update(event.ref, { expiresAt });
+      await writes.commit();
+    }
     await db.runTransaction(async (tx) => {
       if (((await tx.get(cursor)).get("lastCutoff") ?? 0) < cutoff) tx.set(cursor, { lastCutoff: cutoff });
     });
     start = cutoff;
   }
-  return { batches, preparationErrors };
+  return { batches, preparationErrors, unresolvedAttendanceEvents };
 }
 
 export function projectLineRetryable(error: unknown) {
@@ -124,6 +139,7 @@ async function attemptDelivery(db: Firestore, ref: DocumentReference, now: numbe
       tx.update(ref, {
         status: current.attempts ? "failed_unconfirmed" : "skipped", errorCode: "expired_or_exhausted",
         nextAttemptAt: FieldValue.delete(), text: FieldValue.delete(), lease: FieldValue.delete(),
+        expiresAt: Timestamp.fromMillis(now + EVENT_RETENTION_MS),
       });
       return null;
     }
@@ -137,7 +153,9 @@ async function attemptDelivery(db: Firestore, ref: DocumentReference, now: numbe
       tx.update(ref, {
         status, errorCode, updatedAt: FieldValue.serverTimestamp(), lease: FieldValue.delete(),
         nextAttemptAt: retryAt === undefined ? FieldValue.delete() : Timestamp.fromMillis(retryAt),
-        ...(retryAt === undefined ? { text: FieldValue.delete() } : {}),
+        ...(retryAt === undefined ? {
+          text: FieldValue.delete(), expiresAt: Timestamp.fromMillis(clock() + EVENT_RETENTION_MS),
+        } : {}),
       });
       return status;
     });

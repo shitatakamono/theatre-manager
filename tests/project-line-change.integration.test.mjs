@@ -3,7 +3,7 @@ import { after, beforeEach, test } from "node:test";
 import { initializeApp, deleteApp } from "firebase-admin/app";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getLineUserLinkId } from "../lib/line-account-link.ts";
-import { LineMessagingError } from "../lib/server/line-messaging.ts";
+import { LineMessagingError, sendLinePushTextMessage } from "../lib/server/line-messaging.ts";
 import {
   CHANGE_EVENTS, latestTokyoCutoff, recordProjectLineChange, TOKYO_DAY_MS,
 } from "../lib/server/project-line-change-events.ts";
@@ -17,7 +17,9 @@ const project = db.doc("projects/project-a");
 const activation = Date.parse("2026-12-12T19:00:00+09:00");
 const cutoff = latestTokyoCutoff(activation) + TOKYO_DAY_MS;
 const stamp = (value) => Timestamp.fromMillis(value);
-const prepare = (scheduledAt = cutoff) => prepareProjectLineChanges({ db, activation, scheduledAt, appUrl: "https://example.test/" });
+const prepare = (scheduledAt = cutoff) => prepareProjectLineChanges({
+  db, activation, scheduledAt, appUrl: "https://example.test/", clock: () => scheduledAt,
+});
 const run = (send, now = cutoff) => sendDueProjectLineChanges({ db, activation, clock: () => now, send });
 const insert = (quantity) => ({ performanceName: "外部公演", insertion: { quantity } });
 
@@ -208,8 +210,10 @@ test("recovers an expired claim after API acceptance using the persisted idempot
   await recorded("復旧", cutoff - 1, cutoff - 1);
   await prepare();
   const [delivery] = (await db.collection(CHANGE_DELIVERIES).get()).docs;
+  let acceptedPayload;
   await assert.doesNotReject(async () => {
     const result = await run(async (payload) => {
+      acceptedPayload = payload;
       assert.equal(payload.lineUserId, owner);
       // Model termination after external acceptance and before its Firestore receipt.
       await delivery.ref.update({ lease: "abandoned-worker", nextAttemptAt: stamp(cutoff + 120_000) });
@@ -217,8 +221,192 @@ test("recovers an expired claim after API acceptance using the persisted idempot
     assert.equal(result.unchanged, 1);
   });
   const keys = [];
-  await run(async ({ retryKey }) => { keys.push(retryKey); }, cutoff + 120_000);
+  await run((payload) => {
+    assert.deepEqual(payload, acceptedPayload);
+    return sendLinePushTextMessage({ ...payload, accessToken: "mock", fetchImpl: async (_, init) => {
+      keys.push(init.headers["X-Line-Retry-Key"]);
+      return new Response(null, { status: 409 });
+    } });
+  }, cutoff + 120_000);
   assert.deepEqual(keys, [delivery.get("retryKey")]);
   assert.equal((await delivery.ref.get()).get("status"), "accepted");
   await run(async () => assert.fail("accepted jobs must not retry"), cutoff + 600_000);
+});
+
+test("reverse ingestion and a duplicate trigger produce one net insertion push and no reverted attendance push", async () => {
+  const { owner } = await seed();
+  await projectLineSettings(db, project.id, "owner", { insertion: ["owner"], attendance: { acting: ["owner"] } });
+  const input = { db, activation, kind: "insertion", projectId: project.id, targetId: "same-insertion" };
+  const last = { ...input, eventId: "last", occurredAt: stamp(cutoff - 1), before: insert(150), after: insert(200) };
+  await recordProjectLineChange(last);
+  await recordProjectLineChange({ ...input, eventId: "first", occurredAt: stamp(cutoff - 2), before: insert(100), after: insert(150) });
+  await recordProjectLineChange(last);
+  const captured = (await db.collection(CHANGE_EVENTS).get()).docs;
+  assert.equal(captured.length, 2);
+  for (const event of captured) {
+    await event.ref.update({ recordedAt: stamp(event.get("eventId") === "last" ? cutoff - 40 : cutoff - 20) });
+  }
+  const absent = { status: "absent", from: "", until: "" };
+  const attending = { status: "attending", from: "13:00", until: "15:00" };
+  const start = Date.parse("2026-12-20T13:00:00+09:00");
+  const participation = {
+    kind: "attendance", targetId: "same-attendance", participantName: "出演者",
+    rehearsals: [{ id: "acting-session", start, end: start + 7_200_000, categories: [{ id: "acting", label: "芝居" }] }],
+  };
+  await recorded("attendance-later", cutoff - 1, cutoff - 40, { ...participation, before: absent, after: attending });
+  await recorded("attendance-earlier", cutoff - 2, cutoff - 20, { ...participation, before: attending, after: absent });
+  await prepare();
+  const calls = [];
+  await run(async (payload) => { calls.push(payload); });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].lineUserId, owner);
+  assert.match(calls[0].text, /100部 → 200部/);
+  assert.doesNotMatch(calls[0].text, /150部|出演者|稽古出欠/);
+  assert.equal((await db.collection(CHANGE_DELIVERIES).get()).size, 1);
+});
+
+test("older attendance context is quarantined without using today's category or another project's people", async () => {
+  const { owner, staff } = await seed();
+  await projectLineSettings(db, project.id, "owner", {
+    insertion: [], attendance: { stage_combat: ["staff:combat"], japanese_dance: ["owner"] },
+  });
+  const future = latestTokyoCutoff(Date.now()) + 14 * TOKYO_DAY_MS - 5 * 3_600_000;
+  const date = new Date(future + 9 * 3_600_000).toISOString().slice(0, 10);
+  const performer = { active: true, attendanceTarget: true, rehearsalParticipationTypes: ["japanese_dance"] };
+  const participantId = "same-id";
+  const targetId = `${date}_${participantId}`;
+  await project.collection("people").doc(participantId).set({ ...performer, displayName: "公演Aの参加者" });
+  await project.collection("rehearsals").doc("same-rehearsal").set({
+    startAt: stamp(future), endAt: stamp(future + 3_600_000), type: "japanese_dance",
+  });
+  await db.doc("projects/project-b").set({ title: "他公演", memberUids: ["owner"] });
+  await db.doc("projects/project-b/members/owner").set({ role: "owner" });
+  await db.doc("projects/project-b/people/same-id").set({ ...performer, displayName: "他公演の秘密の名前" });
+  await db.doc("projects/project-b/rehearsals/same-rehearsal").set({
+    startAt: stamp(future), endAt: stamp(future + 3_600_000), type: "japanese_dance",
+  });
+  const old = Date.now() - 56 * 60_000;
+  await recordProjectLineChange({
+    db, activation: old - 1, eventId: "older-attendance", projectId: project.id, targetId,
+    occurredAt: stamp(old), kind: "attendance",
+    before: { date, participantId, status: "absent" },
+    after: { date, participantId, status: "attending", availableFrom: "13:00", availableUntil: "15:00", publicNote: "非送信" },
+  });
+  const [event] = (await db.collection(CHANGE_EVENTS).get()).docs;
+  assert.equal(event.get("contextUnavailable"), true);
+  assert.equal(event.get("participantName"), "");
+  assert.deepEqual(event.get("rehearsals"), []);
+  assert.doesNotMatch(JSON.stringify(event.data()), /他公演|非送信/);
+  await event.ref.update({ occurredAt: stamp(cutoff - 1), recordedAt: stamp(cutoff - 1) });
+  const combat = { id: "stage_combat", label: "殺陣" };
+  await recorded("以前の状態", cutoff - 5, cutoff - 5, {
+    targetId, kind: "attendance", participantName: "公演Aの参加者",
+    before: { status: "attending", from: "13:00", until: "15:00" }, after: { status: "absent", from: "", until: "" },
+    rehearsals: [{ id: "same-rehearsal", start: future, end: future + 3_600_000, categories: [combat] }],
+  });
+  await recorded("別の回答", cutoff - 6, cutoff - 6, {
+    kind: "attendance", participantName: "同じ公演の対象者", after: { status: "absent", from: "", until: "" },
+    rehearsals: [{ id: "another", start: future, end: null, categories: [combat] }],
+  });
+  assert.equal((await prepare()).unresolvedAttendanceEvents, 1);
+  const calls = [];
+  await run(async (payload) => { calls.push(payload); });
+  assert.deepEqual(calls.map(({ lineUserId }) => lineUserId), [staff]);
+  assert.notEqual(staff, owner);
+  assert.match(calls[0].text, /同じ公演の対象者/);
+  assert.doesNotMatch(calls[0].text, /公演Aの参加者|他公演|日本舞踊|非送信/);
+});
+
+test("a scheduler outage longer than 30 days preserves pending work and terminal TTL deletion cannot replay a batch", async () => {
+  const { owner } = await seed();
+  await projectLineSettings(db, project.id, "owner", { insertion: ["owner"], attendance: {} });
+  await recorded("停止前", cutoff - 1, cutoff - 1);
+  await recorded("停止中", cutoff + 8 * TOKYO_DAY_MS - 1, cutoff + 8 * TOKYO_DAY_MS - 1);
+  const resumed = cutoff + 35 * TOKYO_DAY_MS;
+  const events = db.collection(CHANGE_EVENTS);
+  const deliveries = db.collection(CHANGE_DELIVERIES);
+  const batches = db.collection(CHANGE_BATCHES);
+  const cursor = db.doc("projectLineChangeControl/daily");
+  const early = events.doc("seed-停止前");
+  const late = events.doc("seed-停止中");
+  assert.equal((await early.get()).get("expiresAt"), undefined);
+  assert.equal((await late.get()).get("expiresAt"), undefined);
+  await prepare(resumed);
+  assert.equal((await cursor.get()).get("lastCutoff"), cutoff + 6 * TOKYO_DAY_MS);
+  assert.equal((await early.get()).get("expiresAt").toMillis(), resumed + 30 * TOKYO_DAY_MS);
+  assert.equal((await late.get()).get("expiresAt"), undefined);
+  await prepare(resumed);
+  assert.equal((await late.get()).get("expiresAt").toMillis(), resumed + 30 * TOKYO_DAY_MS);
+  const jobs = (await deliveries.get()).docs;
+  assert.equal(jobs.length, 2);
+  assert.ok(jobs.every((job) => job.get("expiresAt") === undefined));
+  const calls = [];
+  await run(async (payload) => { calls.push(payload); }, resumed);
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(({ lineUserId }) => lineUserId === owner));
+  assert.ok((await deliveries.get()).docs.every((doc) => doc.get("expiresAt").toMillis() === resumed + 30 * TOKYO_DAY_MS));
+  assert.ok((await batches.get()).docs.every((doc) => doc.get("expiresAt") === undefined));
+  // Simulate TTL deleting terminal documents independently and replaying a
+  // window whose cursor write was interrupted.
+  await early.delete();
+  for (const job of jobs) await job.ref.delete();
+  await cursor.delete();
+  await prepare(resumed + 31 * TOKYO_DAY_MS);
+  await prepare(resumed + 31 * TOKYO_DAY_MS);
+  await run(async () => assert.fail("completed batches must not be recreated"), resumed + 31 * TOKYO_DAY_MS);
+  assert.equal((await deliveries.get()).size, 0);
+  assert.equal((await batches.get()).size, 2);
+  assert.equal((await events.get()).size, 1);
+});
+
+test("four attempts preserve the original LINE payload, and a retry past 24 hours never sends", async () => {
+  const { owner } = await seed();
+  await projectLineSettings(db, project.id, "owner", { insertion: ["owner"], attendance: {} });
+  await recorded("再送上限", cutoff - 1, cutoff - 1);
+  await prepare();
+  const deliveries = db.collection(CHANGE_DELIVERIES);
+  const [job] = (await deliveries.get()).docs;
+  const requests = [];
+  const unavailable = async (payload) => {
+    requests.push(payload);
+    throw new LineMessagingError("line_server_error", 503, 500);
+  };
+  for (const minutes of [0, 10, 40, 100, 160]) {
+    await run(unavailable, cutoff + minutes * 60_000);
+    if (minutes < 100) assert.equal((await job.ref.get()).get("expiresAt"), undefined);
+  }
+  assert.equal(requests.length, 4);
+  assert.ok(requests.every(({ lineUserId }) => lineUserId === owner));
+  assert.deepEqual(requests, Array(4).fill(requests[0]));
+  assert.equal((await job.ref.get()).get("attempts"), 4);
+  assert.equal((await job.ref.get()).get("status"), "failed_unconfirmed");
+  assert.ok((await job.ref.get()).get("expiresAt"));
+
+  await recorded("期限切れ", cutoff + 1, cutoff + 1);
+  const next = cutoff + TOKYO_DAY_MS;
+  await prepare(next);
+  await run(unavailable, next);
+  const second = (await deliveries.get()).docs.find((doc) => doc.id !== job.id);
+  const result = await run(async () => assert.fail("expired retry key must not send"), next + TOKYO_DAY_MS + 1);
+  assert.equal(result.unchanged, 1);
+  assert.equal((await second.ref.get()).get("attempts"), 1);
+  assert.equal((await second.ref.get()).get("errorCode"), "expired_or_exhausted");
+  assert.equal((await second.ref.get()).get("status"), "failed_unconfirmed");
+});
+
+test("relinking to a different LINE destination suppresses a previously attempted delivery", async () => {
+  const { owner } = await seed();
+  await projectLineSettings(db, project.id, "owner", { insertion: ["owner"], attendance: {} });
+  await recorded("送信先変更", cutoff - 1, cutoff - 1);
+  await prepare();
+  const [job] = (await db.collection(CHANGE_DELIVERIES).get()).docs;
+  await run(async ({ lineUserId }) => {
+    assert.equal(lineUserId, owner);
+    throw new LineMessagingError("line_network_error", 502);
+  });
+  const newAddress = await addMember("owner", "owner", "c");
+  assert.notEqual(newAddress, owner);
+  const result = await run(async () => assert.fail("retry cannot use a new destination"), cutoff + 10 * 60_000);
+  assert.equal(result.skipped_after_attempt, 1);
+  assert.equal((await job.ref.get()).get("attempts"), 1);
 });

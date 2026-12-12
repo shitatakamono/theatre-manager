@@ -37,12 +37,6 @@
       "indexes": []
     },
     {
-      "collectionGroup": "projectLineChangeBatches",
-      "fieldPath": "expiresAt",
-      "ttl": true,
-      "indexes": []
-    },
-    {
       "collectionGroup": "projectLineChangeDeliveries",
       "fieldPath": "expiresAt",
       "ttl": true,

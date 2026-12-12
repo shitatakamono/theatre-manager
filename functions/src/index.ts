@@ -464,7 +464,7 @@ async function runProjectLineSchedule(scheduleTime: string) {
   if (!Number.isFinite(scheduledAt)) throw new Error("invalid_project_line_schedule_time");
   const preparation = await prepareProjectLineChanges({
     db: adminDb, activation, scheduledAt, appUrl: "https://seisakuboard.geki-curry.com",
-  }).catch(() => ({ batches: 0, preparationErrors: 1 }));
+  }).catch(() => ({ batches: 0, preparationErrors: 1, unresolvedAttendanceEvents: 0 }));
   const deliveries = await sendDueProjectLineChanges({
     db: adminDb, activation,
     send: (payload) => sendLinePushTextMessage({ ...payload, accessToken: lineChannelAccessToken.value() }),
@@ -472,6 +472,8 @@ async function runProjectLineSchedule(scheduleTime: string) {
   const summary = { ...preparation, ...deliveries };
   if (summary.preparationErrors || deliveries.processing_error) {
     logger.error("project_line_change_notifications", summary);
+  } else if (summary.unresolvedAttendanceEvents) {
+    logger.warn("project_line_change_notifications", summary);
   } else {
     logger.info("project_line_change_notifications", summary);
   }

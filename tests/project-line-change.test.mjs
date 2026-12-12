@@ -79,6 +79,17 @@ test("attendance reports registration, late arrival/early departure and cancella
   assert.match(summarizeProjectLineChanges([event("1", absent, attendanceValues({ status: "tentative" }), extra)])[0].change, /不参加 → 未定/);
 });
 
+test("reverse-arriving attending to absent to attending changes produce no attendance summary", () => {
+  const rehearsal = rehearsalContext("r", future, future.startAt.toMillis() - 1);
+  const extra = { kind: "attendance", rehearsals: [rehearsal], participantName: "田中" };
+  const attending = attendanceValues({ status: "attending", availableFrom: "13:00", availableUntil: "15:00" });
+  const absent = attendanceValues({ status: "absent" });
+  assert.deepEqual(summarizeProjectLineChanges([
+    event("2", absent, attending, extra),
+    event("1", attending, absent, extra),
+  ]), []);
+});
+
 test("role IDs survive renames, reflect current membership, deduplicate, and preserve explicit empty choices", () => {
   const project = { memberUids: ["owner", "both", "dance", "inactive"], staff: [
     { id: "p", role: "制作", members: [{ personId: "both" }] },

@@ -54,6 +54,10 @@ function attendanceLabel(value: ChangeValues | null, rehearsal: RehearsalContext
 }
 
 export function summarizeProjectLineChanges(events: ChangeEvent[]): SummaryRow[] {
+  // Missing context makes the final state unsafe for every change to that
+  // attendance record in this window, including otherwise valid earlier events.
+  const unresolved = new Set(events.filter(({ kind, contextUnavailable }) => kind === "attendance" && contextUnavailable)
+    .map(({ targetId }) => targetId));
   const sorted = [...events].sort((a, b) => a.occurredAt.seconds - b.occurredAt.seconds
     || a.occurredAt.nanoseconds - b.occurredAt.nanoseconds || a.eventId.localeCompare(b.eventId));
   const net = new Map<string, {
@@ -66,6 +70,7 @@ export function summarizeProjectLineChanges(events: ChangeEvent[]): SummaryRow[]
       const first = net.get(key);
       net.set(key, { event, before: first ? first.before : event.before, after: event.after });
     } else {
+      if (unresolved.has(event.targetId)) continue;
       for (const rehearsal of event.rehearsals) for (const category of rehearsal.categories) {
         const key = JSON.stringify([event.kind, event.targetId, rehearsal.id, category.id]);
         const first = net.get(key);
