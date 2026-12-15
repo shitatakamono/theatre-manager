@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { FieldValue, Timestamp, type DocumentData, type Firestore } from "firebase-admin/firestore";
 import { INSERTION_METHOD_OPTIONS, INSERTION_STATUS_OPTIONS } from "../external-performances.ts";
-import { shippingDeadline } from "../insertion-shipping.ts";
+import { arrivalWindowLabel, effectivePostalShipping, getInsertionDate, shippingDeadline } from "../insertion-shipping.ts";
 import type { ProjectPerson } from "../people.ts";
 import type { CastMember, StaffRole } from "../performance.ts";
 import { getAttendanceParticipationMode } from "../attendance-participation.ts";
@@ -54,7 +54,7 @@ const protectedValue = (value: unknown) => stringValue(value) ? digestId(stringV
 export function insertionValues(data?: DocumentData): ChangeValues | null {
   const insertion = data?.insertion;
   if (!insertion) return null;
-  const shipping = insertion.shipping;
+  const shipping = effectivePostalShipping(insertion);
   const quantity = insertion.quantity;
   return {
     organization: stringValue(data.organizationName),
@@ -62,11 +62,15 @@ export function insertionValues(data?: DocumentData): ChangeValues | null {
     venue: stringValue(data.venue),
     method: INSERTION_METHOD_OPTIONS.find(({ value }) => value === insertion.method)?.label ?? "",
     date: stringValue(insertion.dateTimeText),
+    insertionDate: getInsertionDate(insertion),
     quantity: Number.isFinite(quantity) ? `${quantity}部` : "",
     address: protectedValue(insertion.postalAddress),
     recipient: protectedValue(insertion.postalRecipient),
     arrivalText: stringValue(insertion.postalArrivalText),
     arrivalDate: stringValue(shipping?.arrivalDate),
+    arrivalWindow: arrivalWindowLabel(shipping),
+    transitDays: shipping && Number.isInteger(shipping.transitDays) ? `${shipping.transitDays}日` : "",
+    bufferDays: shipping && Number.isInteger(shipping.bufferDays) ? `${shipping.bufferDays}日` : "",
     deadline: shippingDeadline(shipping),
     shippedDate: stringValue(shipping?.shippedDate),
     status: INSERTION_STATUS_OPTIONS.find(({ value }) => value === insertion.status)?.label ?? "",

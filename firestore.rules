@@ -363,13 +363,24 @@ service cloud.firestore {
 
     function validInsertionShipping(value) {
       return value is map
-        && value.keys().hasOnly(['arrivalDate', 'transitDays', 'bufferDays', 'overrideDate', 'shippedDate'])
+        && value.keys().hasOnly([
+          'arrivalDate', 'transitDays', 'bufferDays', 'overrideDate', 'shippedDate',
+          'arrivalMode', 'arrivalWindow', 'arrivalWindowText'
+        ])
+        && (!value.keys().hasAny(['arrivalMode']) || value.arrivalMode in ['auto', 'manual'])
+        && value.get('arrivalWindow', 'none') in ['none', 'morning', '14-16', '16-18', '18-20', '19-21', 'custom']
+        && (value.get('arrivalWindow', 'none') == 'custom'
+          ? (value.get('arrivalWindowText', '') is string && value.get('arrivalWindowText', '').size() <= 100
+            && value.get('arrivalWindowText', '').matches('(?s).*[^[:space:]　].*'))
+          : !value.keys().hasAny(['arrivalWindowText']))
         && value.arrivalDate is string && validExternalPerformanceDate(value.arrivalDate)
         && value.overrideDate is string && validExternalPerformanceDate(value.overrideDate)
         && value.shippedDate is string && validExternalPerformanceDate(value.shippedDate)
         && value.transitDays is int && value.transitDays >= 0 && value.transitDays <= 365
         && value.bufferDays is int && value.bufferDays >= 0 && value.bufferDays <= 365
-        && (value.overrideDate == '' || (value.arrivalDate != '' && value.overrideDate <= value.arrivalDate));
+        && (value.overrideDate == ''
+          || (value.arrivalDate != '' && value.overrideDate <= value.arrivalDate)
+          || (value.arrivalDate == '' && value.keys().hasAny(['arrivalMode'])));
     }
 
     function validExternalPerformanceInsertion(value) {
@@ -377,7 +388,7 @@ service cloud.firestore {
         || (value is map
           && value.keys().hasOnly([
             'method', 'dateTimeText', 'quantity', 'postalAddress',
-            'postalRecipient', 'postalArrivalText', 'note', 'status', 'shipping'
+            'postalRecipient', 'postalArrivalText', 'note', 'status', 'shipping', 'insertionDate'
           ])
           && value.keys().hasAll([
             'method', 'dateTimeText', 'postalAddress',
@@ -385,6 +396,7 @@ service cloud.firestore {
           ])
           && value.method in ['with_work', 'without_work', 'postal']
           && value.dateTimeText is string && value.dateTimeText.size() <= 200
+          && validExternalPerformanceDate(value.get('insertionDate', ''))
           && (!value.keys().hasAny(['quantity'])
             || (value.quantity is int && value.quantity > 0 && value.quantity <= 1000000))
           && value.postalAddress is string && value.postalAddress.size() <= 500
@@ -392,9 +404,11 @@ service cloud.firestore {
           && value.postalArrivalText is string && value.postalArrivalText.size() <= 200
           && value.note is string && value.note.size() <= 2000
           && value.status in ['before_contact', 'contacted', 'confirmed', 'completed', 'cancelled']
-          && (!value.keys().hasAny(['shipping']) || (value.method == 'postal' && validInsertionShipping(value.shipping)))
-          && (value.method == 'postal'
-            || (value.postalAddress == '' && value.postalRecipient == '' && value.postalArrivalText == '')));
+          && (!value.keys().hasAny(['shipping']) || (
+            validInsertionShipping(value.shipping)
+            && (value.method != 'postal' || value.shipping.get('arrivalMode', 'manual') != 'auto'
+              || (value.keys().hasAny(['insertionDate']) && value.shipping.arrivalDate == value.insertionDate))))
+          && (value.method == 'postal' || (value.postalAddress == '' && value.postalRecipient == '')));
     }
 
     function validExternalPerformanceData() {
@@ -455,6 +469,9 @@ service cloud.firestore {
       return validExternalPerformanceData()
         && request.resource.data.revision == resource.data.revision + 1
         && preservesProtectedInsertion()
+        && (resource.data.insertion == null || request.resource.data.insertion == null
+          || !resource.data.insertion.keys().hasAny(['insertionDate'])
+          || request.resource.data.insertion.keys().hasAny(['insertionDate']))
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.createdByUid == resource.data.createdByUid
         && request.resource.data.updatedByUid == request.auth.uid

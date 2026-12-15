@@ -90,6 +90,25 @@ test("one aggregate per project, recipient and date across concurrent executions
   assert.doesNotMatch(received[0].text, /PRIVATE_POSTAL_ADDRESS|other/);
 });
 
+test("automatic arrivals are sent once with their time window and legacy preview-only cases stay silent", async () => {
+  const shared = { method: "postal", status: "confirmed", quantity: 150, dateTimeText: "2027-01-03" };
+  await performance("legacy-preview").set({ organizationName: "既存補完のみ", performanceName: "折込", insertion: shared });
+  await performance("auto").set({ organizationName: "自動連動", performanceName: "折込", insertion: {
+    ...shared, insertionDate: "2027-01-03", shipping: { ...DEFAULT_INSERTION_SHIPPING, arrivalDate: "2027-01-03",
+      arrivalMode: "auto", arrivalWindow: "14-16" },
+  } });
+  await performance("dormant").set({ organizationName: "持込", performanceName: "折込", insertion: {
+    ...shared, method: "with_work", shipping: { ...DEFAULT_INSERTION_SHIPPING, arrivalDate: "2027-01-03", arrivalMode: "manual" },
+  } });
+  const received = [];
+  const send = async (payload) => { received.push(payload); };
+  await run(send);
+  await run(send, 10);
+  assert.equal(received.length, 1);
+  assert.match(received[0].text, /折込日 2027-01-03｜必着 2027-01-03 14:00〜16:00｜発送期限 2026-12-30/);
+  assert.doesNotMatch(received[0].text, /既存補完のみ|持込/);
+});
+
 test("retry uses an identical key, recipient and body", async () => {
   await record("test");
   const received = [];

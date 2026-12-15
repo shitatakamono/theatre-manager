@@ -2,37 +2,63 @@
 
 import { useEffect, useState } from "react";
 import { auth } from "@/lib/firebase";
-import { DEFAULT_INSERTION_SHIPPING, shippingDeadline, shiftShippingDate, type InsertionShipping } from "@/lib/insertion-shipping";
+import {
+  ARRIVAL_WINDOW_OPTIONS, DEFAULT_INSERTION_SHIPPING, effectivePostalShipping, formatInsertionArrival,
+  shippingDeadline, shiftShippingDate, type InsertionShipping,
+} from "@/lib/insertion-shipping";
 import { getTokyoDateString } from "@/lib/task-view";
 import type { ExternalPerformanceInsertion } from "@/lib/external-performances";
 import styles from "./external-performances.module.css";
 
-export function ShippingFields({ shipping = DEFAULT_INSERTION_SHIPPING, change }: {
+export function ShippingFields({ shipping = DEFAULT_INSERTION_SHIPPING, insertionDate, originalArrivalDate, change }: {
   shipping?: InsertionShipping;
+  insertionDate: string;
+  originalArrivalDate?: string;
   change: (shipping: InsertionShipping) => void;
 }) {
   const [manual, setManual] = useState(!!shipping.overrideDate);
   const [shipped, setShipped] = useState(!!shipping.shippedDate);
-  const [review, setReview] = useState(false);
+  const autoArrival = shipping.arrivalMode !== "manual";
+  const arrivalWindow = shipping.arrivalWindow ?? "none";
   const set = (patch: Partial<InsertionShipping>) => change({ ...shipping, ...patch });
   const deadline = shippingDeadline(shipping);
   return <fieldset className={styles.shippingFields}>
     <legend>郵送期限・発送状況</legend>
     <div className={styles.formGrid}>
-      <label>必着日<input type="date" value={shipping.arrivalDate} onChange={(event) => {
-        if (shipping.overrideDate) setReview(true);
-        set({ arrivalDate: event.target.value });
+      <label className={styles.wide}>必着日<input type="date" value={shipping.arrivalDate} onChange={(event) => {
+        set({ arrivalDate: event.target.value, arrivalMode: "manual" });
       }} /></label>
+      <label className={`${styles.toggle} ${styles.wide}`}>
+        <input type="checkbox" checked={autoArrival} onChange={(event) => {
+          set(event.target.checked ? { arrivalMode: "auto", arrivalDate: insertionDate } : { arrivalMode: "manual" });
+        }} /> 折込日と自動連動
+      </label>
+      <label className={styles.wide}>到着時間帯
+        <select value={arrivalWindow} onChange={(event) => {
+          const value = event.target.value as NonNullable<InsertionShipping["arrivalWindow"]>;
+          set({ arrivalWindow: value, arrivalWindowText: value === "custom" ? shipping.arrivalWindowText ?? "" : "" });
+        }}>
+          {ARRIVAL_WINDOW_OPTIONS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+        </select>
+        <small>配送時の希望を記録します。到着を保証するものではありません。</small>
+      </label>
+      {arrivalWindow === "custom" && <label className={styles.wide}>到着時間帯の自由入力
+        <input required maxLength={100} placeholder="例：12:00〜14:00、15時まで"
+          value={shipping.arrivalWindowText ?? ""} onChange={(event) => set({ arrivalWindowText: event.target.value })} />
+      </label>}
       <label>配送所要日数<input type="number" min="0" max="365" required value={Number.isNaN(shipping.transitDays) ? "" : shipping.transitDays} onChange={(event) => set({ transitDays: event.target.valueAsNumber })} /></label>
       <label>余裕日数<input type="number" min="0" max="365" required value={Number.isNaN(shipping.bufferDays) ? "" : shipping.bufferDays} onChange={(event) => set({ bufferDays: event.target.valueAsNumber })} /></label>
-      <p className={styles.deadline}>最終発送期限 <strong>{deadline || "未設定"}</strong><small>暦日で計算します。実際の配送日数は配送サービスでご確認ください。</small></p>
+      <p className={styles.deadline}>最終発送期限 <strong>{deadline || "未設定"}</strong>
+        <small>{manual ? "手動設定" : "暦日で自動算出"}。実際の配送日数は配送サービスでご確認ください。</small>
+      </p>
       <label className={styles.toggle}><input type="checkbox" checked={manual} onChange={(event) => {
         setManual(event.target.checked);
-        setReview(false);
         if (!event.target.checked) set({ overrideDate: "" });
       }} /> 発送期限を手動設定</label>
       {manual && <label>手動の発送期限<input type="date" required max={shipping.arrivalDate || undefined} value={shipping.overrideDate} onChange={(event) => set({ overrideDate: event.target.value })} /></label>}
-      {manual && review && <label className={styles.toggle}><input key={shipping.arrivalDate} type="checkbox" required /> 必着日変更後の発送期限を確認しました</label>}
+      {manual && originalArrivalDate !== undefined && shipping.arrivalDate && shipping.arrivalDate !== originalArrivalDate
+        && <label className={styles.toggle}><input key={shipping.arrivalDate} type="checkbox" required /> 必着日変更後の発送期限を確認しました</label>}
+      {manual && shipping.overrideDate && !shipping.arrivalDate && <p className={styles.wide}>手動の発送期限は保持されます。必着日を設定すると適用されます。</p>}
       <label>発送状況<select value={shipped ? "shipped" : "pending"} onChange={(event) => {
         const next = event.target.value === "shipped";
         setShipped(next); set({ shippedDate: next ? getTokyoDateString() : "" });
@@ -49,8 +75,10 @@ export function ShippingSummary({ insertion, markShipped }: {
   markShipped?: () => void;
 }) {
   if (insertion?.method !== "postal") return null;
-  const deadline = shippingDeadline(insertion.shipping);
-  const shippedDate = insertion.shipping?.shippedDate;
+  const shipping = effectivePostalShipping(insertion);
+  const deadline = shippingDeadline(shipping);
+  const arrival = formatInsertionArrival(shipping);
+  const shippedDate = shipping?.shippedDate;
   const today = getTokyoDateString();
   const closed = insertion.status === "cancelled" || insertion.status === "completed";
   const status = shippedDate ? "発送済み" : closed || !deadline ? "未発送"
@@ -58,6 +86,7 @@ export function ShippingSummary({ insertion, markShipped }: {
       : deadline <= shiftShippingDate(today, 3) ? "期限間近・未発送" : "未発送";
   const level = !shippedDate && !closed && deadline && (deadline < today ? "overdue" : deadline <= shiftShippingDate(today, 3) ? "soon" : undefined);
   return <div className={styles.shippingSummary} data-level={level || undefined}>
+    {arrival && <small>必着日 {arrival}</small>}
     <small>発送期限 {deadline || "未設定"}</small>
     <strong>{status}</strong>
     {shippedDate && <small>{shippedDate}</small>}

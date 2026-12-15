@@ -84,7 +84,9 @@
 .formGrid .toggle input, .toggle input { width: 18px; min-height: 18px; height: 18px; flex-shrink: 0; accent-color: #286c55; }
 .shippingSettings button { min-height: 42px; padding: 6px 12px; border-radius: 6px; background: #286c55; color: white; }
 .shippingFields { grid-column: 1 / -1; margin: 0; padding: 0 10px 10px; }
-.shippingFields .formGrid { padding: 3px 0 0; }
+.shippingFields .formGrid { padding: 3px 0 0; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.formGrid label, .formGrid input, .formGrid select { min-width: 0; }
+.formGrid input, .formGrid select { max-width: 100%; box-sizing: border-box; }
 .shippingFields .deadline { color: #263a33; font-size: 13px; align-self: center; }
 .deadline small { display: block; line-height: 1.45; }
 .shippingSummary, .cards dl .shippingSummary { display: grid; grid-template-columns: 1fr; gap: 2px; padding: 5px 0 0; }

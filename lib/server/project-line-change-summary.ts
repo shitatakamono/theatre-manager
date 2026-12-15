@@ -16,8 +16,9 @@ const timeFormat = new Intl.DateTimeFormat("ja-JP", {
 
 const insertionLabels: Record<string, string> = {
   organization: "団体名", title: "公演名", venue: "会場・持込先", method: "方法", date: "折込・受渡日時",
-  quantity: "部数", address: "郵送先住所", recipient: "宛名", arrivalText: "到着指定", arrivalDate: "必着日",
-  deadline: "発送期限", shippedDate: "発送日", status: "対応状況", note: "折込メモ",
+  insertionDate: "折込日", quantity: "部数", address: "郵送先住所", recipient: "宛名", arrivalText: "補足", arrivalDate: "必着日",
+  arrivalWindow: "到着時間帯", transitDays: "配送所要日数", bufferDays: "余裕日数",
+  deadline: "最終発送期限", shippedDate: "発送日", status: "対応状況", note: "折込メモ",
 };
 const privateFields = new Set(["address", "recipient", "note"]);
 function insertionRow(id: string, before: ChangeValues | null, after: ChangeValues | null): SummaryRow | null {
@@ -28,8 +29,9 @@ function insertionRow(id: string, before: ChangeValues | null, after: ChangeValu
   const fields = Object.entries(insertionLabels).flatMap(([key, title]) => {
     if (!before || !after) return !privateFields.has(key) && key !== "organization" && key !== "title" && values[key]
       ? [`${title}：${values[key]}`] : [];
-    if (before[key] === after[key]) return [];
-    return [privateFields.has(key) ? `${title} が変更されました` : `${title}：${before[key] || "未設定"} → ${after[key] || "未設定"}`];
+    if (before[key] === undefined || after[key] === undefined || before[key] === after[key]) return [];
+    const empty = key === "arrivalWindow" ? "時間指定なし" : "未設定";
+    return [privateFields.has(key) ? `${title} が変更されました` : `${title}：${before[key] || empty} → ${after[key] || empty}`];
   });
   if (before && after && !fields.length) return null;
   return { category: null, group: id, heading: `■ ${label}　${name}`, change: fields.join("\n") };

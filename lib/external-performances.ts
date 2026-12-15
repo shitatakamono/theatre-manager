@@ -1,5 +1,5 @@
 import type { ProjectRole } from "./auth.ts";
-import { validateInsertionShipping, type InsertionShipping } from "./insertion-shipping.ts";
+import { effectivePostalShipping, getInsertionDate, isShippingDate, validateInsertionShipping, type InsertionShipping } from "./insertion-shipping.ts";
 
 export const INSERTION_METHOD_OPTIONS = [
   { value: "with_work", label: "持込作業あり", shortLabel: "持込" },
@@ -22,6 +22,7 @@ export type ExternalPerformanceFilter = "all" | "planned" | "incomplete" | "comp
 export type ExternalPerformanceInsertionInput = {
   method: InsertionMethod;
   dateTimeText: string;
+  insertionDate?: string;
   quantity: string;
   postalAddress: string;
   postalRecipient: string;
@@ -67,7 +68,7 @@ export const EMPTY_EXTERNAL_PERFORMANCE_INPUT: ExternalPerformanceInput = {
 };
 
 export const EMPTY_INSERTION_INPUT: ExternalPerformanceInsertionInput = {
-  method: "with_work", dateTimeText: "", quantity: "", postalAddress: "",
+  method: "with_work", dateTimeText: "", insertionDate: "", quantity: "", postalAddress: "",
   postalRecipient: "", postalArrivalText: "", note: "", status: "before_contact",
 };
 
@@ -116,16 +117,24 @@ export function buildExternalPerformanceValues(input: ExternalPerformanceInput):
       throw new Error("部数は1以上の整数で入力してください");
     }
     const postal = input.insertion.method === "postal";
+    const insertionDate = getInsertionDate(input.insertion);
+    if (input.insertion.insertionDate && !isShippingDate(input.insertion.insertionDate)) {
+      throw new Error("折込日を正しく入力してください。");
+    }
+    const shipping = postal && (input.insertion.shipping || insertionDate)
+      ? effectivePostalShipping(input.insertion)
+      : input.insertion.shipping;
     insertion = {
       method: input.insertion.method,
       dateTimeText: trimmed(input.insertion.dateTimeText, 200, "折込・受渡日時"),
+      ...(input.insertion.insertionDate !== undefined || insertionDate || shipping ? { insertionDate } : {}),
       ...(quantity !== undefined ? { quantity } : {}),
       postalAddress: postal ? trimmed(input.insertion.postalAddress, 500, "郵送先住所") : "",
       postalRecipient: postal ? trimmed(input.insertion.postalRecipient, 200, "宛名") : "",
-      postalArrivalText: postal ? trimmed(input.insertion.postalArrivalText, 200, "到着指定") : "",
+      postalArrivalText: trimmed(input.insertion.postalArrivalText, 200, "補足"),
       note: trimmed(input.insertion.note, 2000, "折込メモ"),
       status: input.insertion.status,
-      ...(postal && input.insertion.shipping ? { shipping: validateInsertionShipping(input.insertion.shipping) } : {}),
+      ...(shipping ? { shipping: validateInsertionShipping(shipping) } : {}),
     };
   }
   return {
@@ -144,7 +153,10 @@ export function externalPerformanceToInput(item: ExternalPerformance): ExternalP
     startDate: item.startDate, endDate: item.endDate, venue: item.venue,
     contact: item.contact, contactMethod: item.contactMethod, contactPerson: item.contactPerson,
     note: item.note,
-    insertion: item.insertion ? { ...item.insertion, quantity: item.insertion.quantity === undefined ? "" : String(item.insertion.quantity) } : null,
+    insertion: item.insertion ? {
+      ...item.insertion, insertionDate: getInsertionDate(item.insertion),
+      quantity: item.insertion.quantity === undefined ? "" : String(item.insertion.quantity),
+    } : null,
   };
 }
 
@@ -187,8 +199,8 @@ export function getInsertionSummary(insertion: ExternalPerformanceInsertion | nu
 export function getInsertionDateTimeLabel(insertion: ExternalPerformanceInsertion | null): string {
   if (!insertion) return "―";
   const values = [
-    insertion.dateTimeText,
-    insertion.method === "postal" && insertion.postalArrivalText ? `到着：${insertion.postalArrivalText}` : "",
+    ...new Set([getInsertionDate(insertion), insertion.dateTimeText]),
+    insertion.method === "postal" && insertion.postalArrivalText ? `補足：${insertion.postalArrivalText}` : "",
   ].filter(Boolean);
   return values.join(" / ") || "未定";
 }

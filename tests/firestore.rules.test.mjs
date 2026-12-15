@@ -839,7 +839,7 @@ describe("external performances", () => {
       postalArrivalText: "午前指定", note: "", status: "cancelled", shipping };
     const db = firestoreFor(editorUid);
     await assertSucceeds(setDoc(externalPerformanceRef(db, "postal"), externalPerformanceData(editorUid, { insertion })));
-    for (const invalid of [{ method: "with_work" }, { shipping: { ...shipping, overrideDate: "2027-02-09" } },
+    for (const invalid of [{ method: "with_work", postalAddress: "郵送先" }, { shipping: { ...shipping, overrideDate: "2027-02-09" } },
       { shipping: { ...shipping, bufferDays: -1 } }, { shipping: { ...shipping, extra: true } }]) {
       await assertFails(setDoc(externalPerformanceRef(db, "invalid-postal"), externalPerformanceData(editorUid, { insertion: { ...insertion, ...invalid } })));
     }
@@ -850,6 +850,29 @@ describe("external performances", () => {
       await assertFails(setDoc(ref, { enabled: true, recipientUids: [uid] }));
       await assertFails(setDoc(doc(client, "lineNotificationDeliveries", "postal"), { status: "sent" }));
     }
+  });
+
+  it("validates automatic postal dates and preset fields while retaining dormant manual shipping", async () => {
+    const db = firestoreFor(editorUid);
+    const insertion = { method: "postal", insertionDate: "2027-03-07", dateTimeText: "", postalAddress: "", postalRecipient: "",
+      postalArrivalText: "旧補足", note: "", status: "confirmed" };
+    const shipping = { arrivalDate: "2027-03-07", overrideDate: "", transitDays: 3, bufferDays: 1, shippedDate: "",
+      arrivalMode: "auto", arrivalWindow: "morning" };
+    const ref = externalPerformanceRef(db, "arrival");
+    await assertSucceeds(setDoc(ref, externalPerformanceData(editorUid, { insertion: { ...insertion, shipping } })));
+    for (const invalid of [
+      { arrivalDate: "2027-03-08" }, { arrivalMode: "automatic" }, { arrivalWindow: "night" },
+      { arrivalWindow: "custom" }, { arrivalWindow: "custom", arrivalWindowText: "　　" }, { arrivalWindowText: "以前の指定" },
+    ]) {
+      await assertFails(setDoc(externalPerformanceRef(db, "invalid-arrival"), externalPerformanceData(editorUid, {
+        insertion: { ...insertion, shipping: { ...shipping, ...invalid } },
+      })));
+    }
+    const { insertionDate, ...oldClient } = insertion;
+    const update = (value) => updateDoc(ref, { insertion: value, revision: 1, updatedAt: serverTimestamp(), updatedByUid: editorUid });
+    await assertFails(update({ ...oldClient, shipping }));
+    await assertSucceeds(update({ ...insertion, insertionDate, method: "without_work",
+      shipping: { ...shipping, arrivalMode: "manual", arrivalWindow: "custom", arrivalWindowText: "15時まで" } }));
   });
 
   it("keeps CSV import serialization state server-only", async () => {

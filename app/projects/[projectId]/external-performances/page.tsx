@@ -15,7 +15,7 @@ import {
   type ExternalPerformance, type ExternalPerformanceFilter, type ExternalPerformanceInput,
   type InsertionMethod, type InsertionStatus,
 } from "@/lib/external-performances";
-import { DEFAULT_INSERTION_SHIPPING } from "@/lib/insertion-shipping";
+import { DEFAULT_INSERTION_SHIPPING, effectivePostalShipping, getInsertionDate } from "@/lib/insertion-shipping";
 import { getTokyoDateString } from "@/lib/task-view";
 import { ShippingFields, ShippingSettingsPanel, ShippingSummary } from "./InsertionShipping";
 import { useProjectAccess } from "../ProjectAccess";
@@ -238,11 +238,30 @@ export default function ExternalPerformancesPage({ params }: Props) {
         <section className={styles.insertion}>
           <header><div><h3>チラシ折込</h3><p>折込を予定する場合だけ入力してください。</p></div>{!draft.insertion && <button type="button" onClick={() => setDraft({ ...draft, insertion: { ...EMPTY_INSERTION_INPUT } })}>折込情報を追加</button>}</header>
           {draft.insertion && <div className={styles.formGrid}>
-            <label><span>方法</span><select value={draft.insertion.method} onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, method: event.target.value as InsertionMethod } })}>{INSERTION_METHOD_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
+            <label><span>方法</span><select value={draft.insertion.method} onChange={(event) => {
+              const insertion = { ...draft.insertion!, method: event.target.value as InsertionMethod };
+              if (insertion.method === "postal") insertion.shipping = effectivePostalShipping(insertion);
+              setDraft({ ...draft, insertion });
+            }}>{INSERTION_METHOD_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
             <label><span>部数</span><input type="number" min={1} max={1000000} step={1} placeholder="未定の場合は空欄" value={draft.insertion.quantity} onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, quantity: event.target.value } })} /></label>
             <label><span>状況</span><select value={draft.insertion.status} onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, status: event.target.value as InsertionStatus } })}>{INSERTION_STATUS_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
-            <label className={styles.wide}><span>折込・受渡日時</span><input maxLength={200} placeholder="例：11/20 18時頃、11/20までに持込、開演前まで" value={draft.insertion.dateTimeText} onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, dateTimeText: event.target.value } })} /><small>折込作業や持込の日時を入力します。郵送の必着日は下の「必着日」へ入力してください。</small></label>
-            {draft.insertion.method === "postal" && <><label className={styles.wide}><span>郵送先住所</span><input maxLength={500} value={draft.insertion.postalAddress} onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, postalAddress: event.target.value } })} /></label><label><span>宛名</span><input maxLength={200} value={draft.insertion.postalRecipient} onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, postalRecipient: event.target.value } })} /></label><label><span>到着指定・補足</span><input maxLength={200} placeholder="例：11/20必着、午前指定" value={draft.insertion.postalArrivalText} onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, postalArrivalText: event.target.value } })} /></label><ShippingFields shipping={draft.insertion.shipping} change={(shipping) => setDraft({ ...draft, insertion: { ...draft.insertion!, shipping } })} /></>}
+            <label><span>折込日</span><input type="date" value={getInsertionDate(draft.insertion)}
+              onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, insertionDate: event.target.value } })} /></label>
+            <label className={styles.wide}><span>折込・受渡日時の補足</span>
+              <input maxLength={200} placeholder="例：18時頃、開演前まで" value={draft.insertion.dateTimeText}
+                onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, dateTimeText: event.target.value } })} />
+            </label>
+            {draft.insertion.method === "postal" && <>
+              <label className={styles.wide}><span>郵送先住所</span><input maxLength={500} value={draft.insertion.postalAddress}
+                onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, postalAddress: event.target.value } })} /></label>
+              <label><span>宛名</span><input maxLength={200} value={draft.insertion.postalRecipient}
+                onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, postalRecipient: event.target.value } })} /></label>
+              <label><span>補足</span><input maxLength={200} placeholder="例：受付にお渡しください" value={draft.insertion.postalArrivalText}
+                onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, postalArrivalText: event.target.value } })} /></label>
+              <ShippingFields shipping={effectivePostalShipping(draft.insertion)} insertionDate={getInsertionDate(draft.insertion)}
+                originalArrivalDate={editing?.insertion?.shipping?.overrideDate ? effectivePostalShipping(editing.insertion)?.arrivalDate : undefined}
+                change={(shipping) => setDraft({ ...draft, insertion: { ...draft.insertion!, shipping } })} />
+            </>}
             <label className={styles.wide}><span>折込メモ</span><textarea rows={2} maxLength={2000} value={draft.insertion.note} onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, note: event.target.value } })} /></label>
             <div className={styles.removeInsertion}>{editing?.insertion ? <button type="button" onClick={removeInsertion} disabled={saving}>折込情報だけ削除</button> : <button type="button" onClick={() => setDraft({ ...draft, insertion: null })}>折込入力を取り消す</button>}</div>
           </div>}

@@ -60,6 +60,41 @@ describe("external performance transactions", () => {
     strictEqual(snapshot.get("insertionEditRevision"), 2);
   });
 
+  it("round-trips auto arrival and custom time, then preserves manual dates across method switches", async () => {
+    const db = firestoreFor(editorUid);
+    const insertion = {
+      method: "postal", insertionDate: "2027-03-07", dateTimeText: "", quantity: "150", postalAddress: "",
+      postalRecipient: "", postalArrivalText: "既存の補足", note: "", status: "confirmed",
+      shipping: { ...DEFAULT_INSERTION_SHIPPING, arrivalWindow: "custom", arrivalWindowText: "15時まで" },
+    };
+    const id = await createProjectExternalPerformance(projectId, { ...base, insertion }, context(editorUid, 0).actor, db);
+    const reload = async () => externalPerformanceToInput((await getProjectExternalPerformances(projectId, db))[0]);
+    let current = await reload();
+    strictEqual(current.insertion.shipping.arrivalMode, "auto");
+    strictEqual(current.insertion.shipping.arrivalDate, "2027-03-07");
+    strictEqual(current.insertion.shipping.arrivalWindowText, "15時まで");
+    await updateProjectExternalPerformance(db, projectId, id, { ...current, insertion: {
+      ...current.insertion, insertionDate: "2027-03-10",
+    } }, context(editorUid, 0));
+    current = await reload();
+    strictEqual(current.insertion.shipping.arrivalDate, "2027-03-10");
+    await updateProjectExternalPerformance(db, projectId, id, { ...current, insertion: {
+      ...current.insertion, method: "with_work", shipping: { ...current.insertion.shipping,
+        arrivalMode: "manual", overrideDate: "2027-03-05", arrivalWindow: "morning",
+      },
+    } }, context(editorUid, 1));
+    current = await reload();
+    await updateProjectExternalPerformance(db, projectId, id, { ...current, insertion: {
+      ...current.insertion, method: "postal", insertionDate: "2027-03-12",
+    } }, context(editorUid, 2));
+    current = await reload();
+    strictEqual(current.insertion.shipping.arrivalMode, "manual");
+    strictEqual(current.insertion.shipping.arrivalDate, "2027-03-10");
+    strictEqual(current.insertion.shipping.overrideDate, "2027-03-05");
+    strictEqual(current.insertion.shipping.arrivalWindowText, undefined);
+    strictEqual(current.insertion.postalArrivalText, "既存の補足");
+  });
+
   it("creates a candidate, adds and removes insertion details, and deletes atomically with safe logs", async () => {
     const db = firestoreFor(ownerUid);
     const id = await createProjectExternalPerformance(projectId, base, context(ownerUid, 0).actor, db);

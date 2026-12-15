@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { FieldValue, type Firestore, type Transaction } from "firebase-admin/firestore";
-import type { ExternalPerformanceInsertion } from "../external-performances.ts";
+import { isExternalPerformanceEnded, type ExternalPerformanceInsertion } from "../external-performances.ts";
 import { getLineUserLinkId } from "../line-account-link.ts";
 import { classifyLineReminderFailure, getTokyoDate, getTokyoDateRange, LINE_REHEARSAL_REMINDER_MAX_ATTEMPTS } from "../line-rehearsal-reminder.ts";
-import { shippingAlertMessage, shippingAlertRank, shippingDeadline, type ShippingAlertCandidate } from "../insertion-shipping.ts";
+import { arrivalWindowLabel, effectivePostalShipping, getInsertionDate, shippingAlertMessage, shippingAlertRank, shippingDeadline, type ShippingAlertCandidate } from "../insertion-shipping.ts";
 import { LineMessagingError } from "./line-messaging.ts";
 
 const SETTINGS = "insertionShippingAlertSettings";
@@ -85,10 +85,16 @@ export function shippingAlertCandidate(id: string, data: FirebaseFirestore.Docum
   if (insertion?.method !== "postal" || !insertion.shipping || insertion.shipping.shippedDate
       || insertion.status === "cancelled" || insertion.status === "completed"
       || (data.createdAt?.toMillis?.() ?? 0) > dueAt) return null;
-  const deadline = shippingDeadline(insertion.shipping);
+  const shipping = effectivePostalShipping(insertion);
+  if (shipping?.arrivalMode === "auto" && (
+    insertion.shipping.arrivalMode !== "auto"
+    || isExternalPerformanceEnded({ startDate: data.startDate ?? "", endDate: data.endDate ?? "" }, today)
+  )) return null;
+  const deadline = shippingDeadline(shipping);
   const rank = shippingAlertRank(today, deadline);
-  return rank < 0 ? null : { id, organization: data.organizationName, performance: data.performanceName,
-    quantity: insertion.quantity, arrival: insertion.shipping.arrivalDate, deadline, rank };
+  return !shipping || rank < 0 ? null : { id, organization: data.organizationName, performance: data.performanceName,
+    quantity: insertion.quantity, arrival: shipping.arrivalDate, deadline, rank,
+    insertionDate: insertion.insertionDate ? getInsertionDate(insertion) : undefined, arrivalWindow: arrivalWindowLabel(shipping) };
 }
 
 type ShippingRun = {

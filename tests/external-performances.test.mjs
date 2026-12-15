@@ -180,7 +180,7 @@ describe("external performance values", () => {
     strictEqual(getInsertionSummary({ ...pending.insertion, quantity: undefined }), "部数未定・持込");
     strictEqual(getInsertionDateTimeLabel(pending.insertion), "未定");
     strictEqual(getInsertionDateTimeLabel({ ...pending.insertion, dateTimeText: "11/20 18時頃" }), "11/20 18時頃");
-    strictEqual(getInsertionDateTimeLabel({ ...completed.insertion, dateTimeText: "", postalArrivalText: "11/20必着" }), "到着：11/20必着");
+    strictEqual(getInsertionDateTimeLabel({ ...completed.insertion, dateTimeText: "", postalArrivalText: "11/20必着" }), "補足：11/20必着");
     strictEqual(getInsertionStatusLabel(completed.insertion), "完了");
   });
 
@@ -204,7 +204,8 @@ describe("external performance values", () => {
     strictEqual(source.includes("折込情報も削除されます"), true);
     strictEqual(source.includes("折込情報だけを削除"), true);
     strictEqual(source.includes("折込・受渡日時"), true);
-    strictEqual(source.includes("到着指定・補足"), true);
+    strictEqual(source.includes("<span>補足</span>"), true);
+    strictEqual(source.includes("到着指定・補足"), false);
     strictEqual(source.includes("未定の場合は空欄"), true);
     strictEqual(source.includes("{canEdit && <div className={styles.rowActions}"), true);
     strictEqual(source.includes("canEdit && <div className={styles.headingActions}"), true);
