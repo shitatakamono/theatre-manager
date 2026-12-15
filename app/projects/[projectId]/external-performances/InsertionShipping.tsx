@@ -10,6 +10,8 @@ import { getTokyoDateString } from "@/lib/task-view";
 import type { ExternalPerformanceInsertion } from "@/lib/external-performances";
 import styles from "./external-performances.module.css";
 
+const NO_SHIPPING_ALERT = "発送期限が未設定のため、発送期限アラートの対象外です。";
+
 export function ShippingFields({ shipping = DEFAULT_INSERTION_SHIPPING, insertionDate, originalArrivalDate, change }: {
   shipping?: InsertionShipping;
   insertionDate: string;
@@ -50,6 +52,7 @@ export function ShippingFields({ shipping = DEFAULT_INSERTION_SHIPPING, insertio
       <label>余裕日数<input type="number" min="0" max="365" required value={Number.isNaN(shipping.bufferDays) ? "" : shipping.bufferDays} onChange={(event) => set({ bufferDays: event.target.valueAsNumber })} /></label>
       <p className={styles.deadline}>最終発送期限 <strong>{deadline || "未設定"}</strong>
         <small>{manual ? "手動設定" : "暦日で自動算出"}。実際の配送日数は配送サービスでご確認ください。</small>
+        {!deadline && !shipped && <small role="status">{NO_SHIPPING_ALERT}</small>}
       </p>
       <label className={styles.toggle}><input type="checkbox" checked={manual} onChange={(event) => {
         setManual(event.target.checked);
@@ -88,6 +91,7 @@ export function ShippingSummary({ insertion, markShipped }: {
   return <div className={styles.shippingSummary} data-level={level || undefined}>
     {arrival && <small>必着日 {arrival}</small>}
     <small>発送期限 {deadline || "未設定"}</small>
+    {!deadline && !shippedDate && !closed && <small>{NO_SHIPPING_ALERT}</small>}
     <strong>{status}</strong>
     {shippedDate && <small>{shippedDate}</small>}
     {!shippedDate && !closed && markShipped && <button type="button" onClick={markShipped}>発送済みを登録</button>}
