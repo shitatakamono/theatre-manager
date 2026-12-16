@@ -63,6 +63,7 @@ export function insertionValues(data?: DocumentData): ChangeValues | null {
     method: INSERTION_METHOD_OPTIONS.find(({ value }) => value === insertion.method)?.label ?? "",
     date: stringValue(insertion.dateTimeText),
     insertionDate: getInsertionDate(insertion),
+    workers: insertion.method === "with_work" ? stringValue(insertion.workers) : "",
     quantity: Number.isFinite(quantity) ? `${quantity}部` : "",
     address: protectedValue(insertion.postalAddress),
     recipient: protectedValue(insertion.postalRecipient),

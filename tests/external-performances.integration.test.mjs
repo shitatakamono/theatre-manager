@@ -1,8 +1,8 @@
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { after, before, beforeEach, describe, it } from "node:test";
-import { initializeTestEnvironment } from "@firebase/rules-unit-testing";
-import { collection, doc, getDoc, getDocs, setDoc } from "firebase/firestore";
+import { assertFails, initializeTestEnvironment } from "@firebase/rules-unit-testing";
+import { collection, deleteField, doc, getDoc, getDocs, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
 import {
   createProjectExternalPerformance, deleteProjectExternalPerformance,
   getProjectExternalPerformances, updateProjectExternalPerformance,
@@ -43,6 +43,22 @@ beforeEach(async () => {
 after(async () => { await testEnv.cleanup(); });
 
 describe("external performance transactions", () => {
+  it("round-trips workers and protects them from legacy writes that omit the field", async () => {
+    const db = firestoreFor(editorUid);
+    const insertion = {
+      method: "with_work", dateTimeText: "", insertionDate: "2027-03-07", quantity: "150", postalAddress: "",
+      postalRecipient: "", postalArrivalText: "", note: "", status: "confirmed", workers: "田中、西村",
+    };
+    const id = await createProjectExternalPerformance(projectId, { ...base, insertion }, context(editorUid, 0).actor, db);
+    const ref = recordRef(db, id);
+    strictEqual((await getDoc(ref)).get("insertion.workers"), "田中、西村");
+    await assertFails(updateDoc(ref, { "insertion.workers": deleteField(), revision: 1, updatedAt: serverTimestamp(), updatedByUid: editorUid }));
+    await updateProjectExternalPerformance(db, projectId, id, { ...base, insertion: { ...insertion, workers: " " } }, context(editorUid, 0));
+    const latest = await getDoc(ref);
+    strictEqual(latest.get("insertion.workers"), undefined);
+    strictEqual(latest.get("insertion.status"), "confirmed");
+    strictEqual(latest.get("insertionEditRevision"), 1);
+  });
   it("lets the current editor reopen a cancellation and explicitly remove shipping information", async () => {
     const db = firestoreFor(editorUid);
     const insertion = {

@@ -346,6 +346,7 @@ export const retryRehearsalLineReminders = onSchedule(
       runInsertionShippingAlerts({
         db: adminDb,
         now: new Date(),
+        planningActiveFrom: process.env.INSERTION_PLANS_ACTIVE_FROM,
         appUrl: "https://seisakuboard.geki-curry.com",
         send: (payload) => sendLinePushTextMessage({ ...payload, accessToken: lineChannelAccessToken.value() }),
       }).then((summary) => {
@@ -353,6 +354,7 @@ export const retryRehearsalLineReminders = onSchedule(
         if (summary.processingErrorCount || summary.failedCount) logger.warn("insertion_shipping_alert_run_completed", summary);
         else logger.info("insertion_shipping_alert_run_completed", summary);
       }).catch(() => logger.error("insertion_shipping_alert_run_failed", { code: "shipping_run_failed" })),
+      runInsertionPlanSchedule(),
     ]);
     logger.info("line_rehearsal_reminder_retry_completed", {
       batchCount: results.length,
@@ -407,6 +409,22 @@ export const sendNoonRehearsalChangeLineNotifications = onSchedule(
   async () => runRehearsalChangeSchedule("12")
 );
 
+async function runInsertionPlanSchedule(): Promise<void> {
+  try {
+    const summary = await runInsertionShippingAlerts({
+      db: adminDb,
+      now: new Date(),
+      slot: "plans",
+      planningActiveFrom: process.env.INSERTION_PLANS_ACTIVE_FROM,
+      appUrl: "https://seisakuboard.geki-curry.com",
+      send: (payload) => sendLinePushTextMessage({ ...payload, accessToken: lineChannelAccessToken.value() }),
+    });
+    if (summary) logger.info("insertion_plans_completed", summary);
+  } catch {
+    logger.error("insertion_plans_run_failed");
+  }
+}
+
 export const sendEveningRehearsalChangeLineNotifications = onSchedule(
   {
     schedule: "0 20 * * *",
@@ -415,7 +433,7 @@ export const sendEveningRehearsalChangeLineNotifications = onSchedule(
     memory: "256MiB",
     secrets: [lineChannelAccessToken],
   },
-  async () => runRehearsalChangeSchedule("20")
+  async () => { await Promise.all([runRehearsalChangeSchedule("20"), runInsertionPlanSchedule()]); }
 );
 
 export const retryRehearsalChangeLineNotifications = onSchedule(

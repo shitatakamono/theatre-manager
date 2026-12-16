@@ -388,7 +388,7 @@ service cloud.firestore {
         || (value is map
           && value.keys().hasOnly([
             'method', 'dateTimeText', 'quantity', 'postalAddress',
-            'postalRecipient', 'postalArrivalText', 'note', 'status', 'shipping', 'insertionDate'
+            'postalRecipient', 'postalArrivalText', 'note', 'status', 'shipping', 'insertionDate', 'workers'
           ])
           && value.keys().hasAll([
             'method', 'dateTimeText', 'postalAddress',
@@ -397,6 +397,8 @@ service cloud.firestore {
           && value.method in ['with_work', 'without_work', 'postal']
           && value.dateTimeText is string && value.dateTimeText.size() <= 200
           && validExternalPerformanceDate(value.get('insertionDate', ''))
+          && (!value.keys().hasAny(['workers']) || (value.method == 'with_work'
+            && value.workers is string && value.workers.size() <= 200 && value.workers.matches('^[^\\r\\n]*$')))
           && (!value.keys().hasAny(['quantity'])
             || (value.quantity is int && value.quantity > 0 && value.quantity <= 1000000))
           && value.postalAddress is string && value.postalAddress.size() <= 500
@@ -461,7 +463,8 @@ service cloud.firestore {
       let after = request.resource.data.insertion;
       return before == null
         || ((before.get('shipping', null) == null || (after != null && after.get('shipping', null) != null))
-          && (before.status != 'cancelled' || (after != null && after.status == 'cancelled')))
+          && (before.status != 'cancelled' || (after != null && after.status == 'cancelled'))
+          && (!before.keys().hasAny(['workers']) || (after != null && after.keys().hasAny(['workers']))))
         || request.resource.data.get('insertionEditRevision', 0) == request.resource.data.revision;
     }
 

@@ -3,11 +3,17 @@ import { FieldValue, type Firestore, type Transaction } from "firebase-admin/fir
 import { isExternalPerformanceEnded, type ExternalPerformanceInsertion } from "../external-performances.ts";
 import { getLineUserLinkId } from "../line-account-link.ts";
 import { classifyLineReminderFailure, getTokyoDate, getTokyoDateRange, LINE_REHEARSAL_REMINDER_MAX_ATTEMPTS } from "../line-rehearsal-reminder.ts";
-import { arrivalWindowLabel, effectivePostalShipping, getInsertionDate, shippingAlertMessage, shippingAlertRank, shippingDeadline, type ShippingAlertCandidate } from "../insertion-shipping.ts";
+import { arrivalWindowLabel, effectivePostalShipping, getInsertionDate, shippingAlertMessage, shippingAlertRank, shippingDeadline, shiftShippingDate, type ShippingAlertCandidate } from "../insertion-shipping.ts";
+import { insertionPlan, insertionPlanMessage, insertionReminderKey, type InsertionPlan } from "../insertion-plans.ts";
+import { readProjectLineAudience } from "./project-line-settings.ts";
 import { LineMessagingError } from "./line-messaging.ts";
 
 const SETTINGS = "insertionShippingAlertSettings";
 const TYPE = "insertion_shipping_alert";
+const PLAN_TYPE = "insertion_plan";
+function plansActive(value: string | undefined, morning: number) {
+  return !!value && /(?:Z|[+-]\d\d:\d\d)$/.test(value) && Date.parse(value) <= morning;
+}
 const DELIVERIES = "lineNotificationDeliveries";
 const LEASE_MS = 5 * 60_000;
 const SEND_WINDOW_MS = 3_600_000;
@@ -101,6 +107,8 @@ type ShippingRun = {
   db: Firestore;
   now: Date;
   appUrl: string;
+  slot?: "plans";
+  planningActiveFrom?: string;
   send: (payload: { lineUserId: string; text: string; retryKey: string }) => Promise<void>;
 };
 type Delivery = {
@@ -111,10 +119,12 @@ type Delivery = {
   acceptanceUnknown?: boolean;
   destinationHash?: string;
   messageHash?: string;
-  cases?: Array<{ id: string; scheduleHash: string }>;
+  cases?: Array<{ id: string; scheduleHash: string; reminderKey?: string }>;
 };
 
 const pendingStatuses = ["sending", "failed_retryable"];
+const possiblyAccepted = (delivery: Delivery | undefined) =>
+  delivery?.status === "sent" || delivery?.status === "sending" || delivery?.acceptanceUnknown === true;
 const scheduleHash = (row: ShippingAlertCandidate) => digest(JSON.stringify([row.arrival, row.deadline, row.rank]));
 
 function logReason(reasons: Record<string, number>, reason: string) {
@@ -133,7 +143,12 @@ function firestoreReason(error: unknown): string {
 export async function runInsertionShippingAlerts(input: ShippingRun) {
   const { db, now } = input;
   const today = getTokyoDate(now);
-  const dueAt = getTokyoDateRange(today).startMillis + 9 * 3_600_000;
+  const morning = getTokyoDateRange(today).startMillis + 9 * 3_600_000;
+  const planning = input.slot === "plans";
+  const switched = plansActive(input.planningActiveFrom, morning);
+  if (planning && !switched) return null;
+  const dueAt = morning + (planning ? 11 * 3_600_000 : 0);
+  const type = planning ? PLAN_TYPE : TYPE;
   const elapsed = now.getTime() - dueAt;
   if (elapsed < 0 || elapsed >= 2 * SEND_WINDOW_MS) return null;
   const expired = elapsed >= SEND_WINDOW_MS;
@@ -154,7 +169,7 @@ export async function runInsertionShippingAlerts(input: ShippingRun) {
   // Include previously claimed jobs so disabling a project or removing a recipient closes outstanding retries.
   const [enabled, pending] = await Promise.all([
     expired ? null : db.collection(SETTINGS).where("enabled", "==", true).get().catch((error) => { fail(error); return null; }),
-    db.collection(DELIVERIES).where("notificationType", "==", TYPE).where("date", "==", today)
+    db.collection(DELIVERIES).where("notificationType", "==", type).where("date", "==", today)
       .get().catch((error) => { fail(error); return null; }),
   ]);
   for (const doc of enabled?.docs ?? []) {
@@ -177,7 +192,7 @@ export async function runInsertionShippingAlerts(input: ShippingRun) {
     for (const uid of recipients) {
       summary.recipientCount++;
       try {
-        const outcome = await claimShippingAlert(input, { projectId, uid, today, dueAt, expired });
+        const outcome = await claimShippingAlert(input, { projectId, uid, today, dueAt, expired, type, switched });
         if (outcome.kind === "skip") {
           if (outcome.reason === "duplicate_or_in_progress") summary.duplicateSkippedCount++;
           if (outcome.reason) logReason(summary.reasons, outcome.reason);
@@ -231,10 +246,14 @@ export async function runInsertionShippingAlerts(input: ShippingRun) {
 
 async function claimShippingAlert(
   { db, now, appUrl }: ShippingRun,
-  { projectId, uid, today, dueAt, expired }: { projectId: string; uid: string; today: string; dueAt: number; expired: boolean },
+  { projectId, uid, today, dueAt, expired, type, switched }: {
+    projectId: string; uid: string; today: string; dueAt: number; expired: boolean; type: string; switched: boolean;
+  },
 ) {
   const project = db.collection("projects").doc(projectId);
-  const delivery = db.collection(DELIVERIES).doc(digest(JSON.stringify([TYPE, projectId, uid, today])));
+  const deliveries = db.collection(DELIVERIES);
+  const delivery = deliveries.doc(digest(JSON.stringify([type, projectId, uid, today])));
+  const planning = type === PLAN_TYPE;
   const lease = randomUUID();
   return db.runTransaction(async (tx) => {
     const previous = (await tx.get(delivery)).data() as Delivery | undefined;
@@ -259,6 +278,11 @@ async function claimShippingAlert(
     if (!settings.recipientUids.includes(uid)) return stop("recipient_removed");
     if ((settings.changedAt?.toMillis() ?? Infinity) > dueAt) return stop("settings_changed_after_cutoff");
     if (!projectData || !isShippingNotificationMember(projectData.memberUids, uid, member.get("role"))) return stop("project_membership_removed");
+    if (planning) {
+      const audience = await readProjectLineAudience(db, projectId, tx, uid);
+      const producer = audience?.recipients.find(({ id }) => id === "production");
+      if (!producer?.people.some((person) => person.uid === uid)) return stop("production_role_required");
+    }
     const lineUserId = await readShippingLineRecipient(db, uid, tx);
     if (!lineUserId) return stop("line_unlinked");
     const destinationHash = digest(lineUserId);
@@ -266,25 +290,58 @@ async function claimShippingAlert(
     if (previous && previous.destinationHash !== destinationHash) return stop("line_destination_changed");
     const candidateDocs = previous?.cases
       ? await tx.getAll(...previous.cases.map(({ id }) => project.collection("externalPerformances").doc(id)))
-      : (await tx.get(project.collection("externalPerformances").where("insertion.method", "==", "postal"))).docs;
+      : (await tx.get(planning
+        ? project.collection("externalPerformances").where("insertion.method", "in", ["postal", "with_work", "without_work"])
+        : project.collection("externalPerformances").where("insertion.method", "==", "postal"))).docs;
     const schedules = previous?.cases && new Map(previous.cases.map(({ id, scheduleHash }) => [id, scheduleHash]));
-    const rows = candidateDocs.sort((first, second) => first.id.localeCompare(second.id, "en")).flatMap((doc) => {
+    const prior = planning ? (await tx.get(deliveries.doc(digest(JSON.stringify([
+      type, projectId, uid, shiftShippingDate(today, -1),
+    ]))))).data() as Delivery | undefined : undefined;
+    const priorKeys = new Set(possiblyAccepted(prior) ? (prior?.cases ?? []).flatMap(({ reminderKey }) => reminderKey ? [reminderKey] : []) : []);
+    const morning = planning ? (await tx.get(deliveries.doc(digest(JSON.stringify([
+      TYPE, projectId, uid, today,
+    ]))))).data() as Delivery | undefined : undefined;
+    if (possiblyAccepted(morning)) for (const { reminderKey } of morning?.cases ?? []) {
+      if (reminderKey) priorKeys.add(reminderKey);
+    }
+    const rows = candidateDocs.sort((first, second) => first.id.localeCompare(second.id, "en")).flatMap<{ plan: InsertionPlan | null; legacy: ShippingAlertCandidate | null; receipt: NonNullable<Delivery["cases"]>[number] }>((doc) => {
       const data = doc.data();
-      const row = data && shippingAlertCandidate(doc.id, data, today, dueAt);
-      return row && (!schedules || schedules.get(doc.id) === scheduleHash(row)) ? [row] : [];
+      if (!data || (data.createdAt?.toMillis?.() ?? 0) > dueAt) return [];
+      if (planning) {
+        const plan = insertionPlan(doc.id, data as Parameters<typeof insertionPlan>[1], today, priorKeys);
+        if (!plan) return [];
+        const hash = digest(JSON.stringify([plan.method, plan.deadline, plan.rank, plan.weekly, plan.reminder]));
+        return schedules && schedules.get(doc.id) !== hash ? [] : [{
+          plan, legacy: null, receipt: { id: doc.id, scheduleHash: hash,
+            ...(plan.reminder ? { reminderKey: insertionReminderKey(plan) } : {}) },
+        }];
+      }
+      const legacy = shippingAlertCandidate(doc.id, data, today, dueAt);
+      if (!legacy || (switched && legacy.rank >= 2)) return [];
+      const hash = scheduleHash(legacy);
+      return schedules && schedules.get(doc.id) !== hash ? [] : [{
+        plan: null, legacy, receipt: { id: doc.id, scheduleHash: hash,
+          ...(switched && legacy.deadline === today ? { reminderKey: insertionReminderKey({
+            id: doc.id, method: "postal", deadline: legacy.deadline,
+          }) } : {}),
+        },
+      }];
     });
     if (!rows.length) return stop("no_eligible_cases");
     const link = `${appUrl.replace(/\/$/, "")}/projects/${encodeURIComponent(projectId)}/external-performances`;
-    const text = shippingAlertMessage(projectData.name || projectData.title || "公演", link, rows);
+    const projectName = projectData.performanceInfo?.title || projectData.performanceInfo?.performanceName || projectData.name || projectData.title || "公演";
+    const text = planning
+      ? insertionPlanMessage(projectName, link, today, rows.flatMap(({ plan }) => plan ? [plan] : []))
+      : shippingAlertMessage(projectName, link, rows.flatMap(({ legacy }) => legacy ? [legacy] : []));
     const messageHash = digest(text);
-    const cases = rows.map((row) => ({ id: row.id, scheduleHash: scheduleHash(row) }));
+    const cases = rows.map(({ receipt }) => receipt);
     const unchanged = previous?.messageHash === messageHash && previous?.cases?.length === cases.length;
     // Only a recorded, explicit non-acceptance permits changing the request and issuing a new retry key.
     const acceptanceUnknown = Boolean(previous && (previous.status === "sending" || previous.acceptanceUnknown !== false));
     if (previous && !unchanged && acceptanceUnknown) return stop("changed_content_acceptance_unknown");
     const retryKey = unchanged && previous ? previous.retryKey : randomUUID();
     const attemptCount = (previous?.attemptCount ?? 0) + 1;
-    tx.set(delivery, { notificationType: TYPE, projectId, recipientUid: uid, date: today, cases, destinationHash, messageHash,
+    tx.set(delivery, { notificationType: type, projectId, recipientUid: uid, date: today, cases, destinationHash, messageHash,
       retryKey, attemptCount, acceptanceUnknown, lease, status: "sending", leaseUntil: now.getTime() + LEASE_MS, updatedAt: FieldValue.serverTimestamp() });
     return { kind: "send", delivery, lease, payload: { lineUserId, text, retryKey }, cases, attemptCount, acceptanceUnknown } as const;
   });

@@ -27,6 +27,7 @@ export type ExternalPerformanceInsertionInput = {
   postalAddress: string;
   postalRecipient: string;
   postalArrivalText: string;
+  workers?: string;
   note: string;
   status: InsertionStatus;
   shipping?: InsertionShipping;
@@ -133,7 +134,10 @@ export function buildExternalPerformanceValues(input: ExternalPerformanceInput):
       postalRecipient: postal ? trimmed(input.insertion.postalRecipient, 200, "宛名") : "",
       postalArrivalText: trimmed(input.insertion.postalArrivalText, 200, "補足"),
       note: trimmed(input.insertion.note, 2000, "折込メモ"),
-      status: input.insertion.status,
+      status: postal && shipping?.shippedDate && input.insertion.status !== "cancelled"
+        ? "completed" : input.insertion.status,
+      ...(input.insertion.method === "with_work" && input.insertion.workers?.trim()
+        ? { workers: trimmed(input.insertion.workers.replace(/[\r\n]+/g, " "), 200, "作業者") } : {}),
       ...(shipping ? { shipping: validateInsertionShipping(shipping) } : {}),
     };
   }
@@ -203,6 +207,11 @@ export function getInsertionDateTimeLabel(insertion: ExternalPerformanceInsertio
     insertion.method === "postal" && insertion.postalArrivalText ? `補足：${insertion.postalArrivalText}` : "",
   ].filter(Boolean);
   return values.join(" / ") || "未定";
+}
+
+export function insertionWorkersMissing(insertion: ExternalPerformanceInsertion | ExternalPerformanceInsertionInput | null) {
+  return insertion?.method === "with_work" && !["completed", "cancelled"].includes(insertion.status)
+    && !insertion.workers?.trim();
 }
 
 export function getInsertionStatusLabel(insertion: ExternalPerformanceInsertion | null): string {

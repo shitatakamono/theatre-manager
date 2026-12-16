@@ -83,7 +83,8 @@ export async function updateProjectExternalPerformance(
     if (changedFields.length === 0) return { changed: false, revision: current.revision };
     const revision = current.revision + 1;
     const removesProtectedInsertion = (current.insertion?.shipping && !values.insertion?.shipping)
-      || (current.insertion?.status === "cancelled" && values.insertion?.status !== "cancelled");
+      || (current.insertion?.status === "cancelled" && values.insertion?.status !== "cancelled")
+      || (current.insertion?.workers !== undefined && values.insertion?.workers === undefined);
     transaction.update(recordRef, { ...values, revision, updatedAt: serverTimestamp(), updatedByUid: context.actor.uid,
       ...(removesProtectedInsertion ? { insertionEditRevision: revision } : {}),
     });

@@ -763,6 +763,18 @@ describe("section revisions", () => {
 });
 
 describe("external performances", () => {
+  it("worker field is optional and accepted only as single-line carry-in work text", async () => {
+    const db = firestoreFor(ownerUid);
+    const insertion = { method: "with_work", dateTimeText: "", postalAddress: "", postalRecipient: "",
+      postalArrivalText: "", note: "", status: "confirmed" };
+    for (const [id, extra] of [["empty", {}], ["workers", { workers: "田中、西村" }]]) {
+      await assertSucceeds(setDoc(externalPerformanceRef(db, id), externalPerformanceData(ownerUid, { insertion: { ...insertion, ...extra } })));
+    }
+    for (const [id, extra] of [["postal", { method: "postal", workers: "田中" }], ["nonstring", { workers: 10 }],
+      ["multiline", { workers: "田中\n西村" }], ["long", { workers: "a".repeat(201) }]]) {
+      await assertFails(setDoc(externalPerformanceRef(db, id), externalPerformanceData(ownerUid, { insertion: { ...insertion, ...extra } })));
+    }
+  });
   it("allows owners and editors to create, edit, and delete", async () => {
     for (const uid of [ownerUid, editorUid]) {
       const db = firestoreFor(uid);

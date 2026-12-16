@@ -28,13 +28,21 @@ export function ShippingFields({ shipping = DEFAULT_INSERTION_SHIPPING, insertio
     <legend>郵送期限・発送状況</legend>
     <div className={styles.formGrid}>
       <label className={styles.wide}>必着日<input type="date" value={shipping.arrivalDate} onChange={(event) => {
-        set({ arrivalDate: event.target.value, arrivalMode: "manual" });
+        set(event.target.value ? { arrivalDate: event.target.value, arrivalMode: "manual" }
+          : { arrivalDate: insertionDate, arrivalMode: "auto" });
       }} /></label>
-      <label className={`${styles.toggle} ${styles.wide}`}>
-        <input type="checkbox" checked={autoArrival} onChange={(event) => {
-          set(event.target.checked ? { arrivalMode: "auto", arrivalDate: insertionDate } : { arrivalMode: "manual" });
-        }} /> 折込日と自動連動
-      </label>
+      <div className={`${styles.wide} ${styles.arrivalActions}`}>
+        {autoArrival ? <>
+          <small>必着日：仮設定</small>
+          {shipping.arrivalDate && <>
+            <p>折込日から自動設定しています。この日付で確定しますか？</p>
+            <button type="button" onClick={() => set({ arrivalMode: "manual" })}>この日付で確定する</button>
+          </>}
+        </> : <>
+          <small>必着日：確定済み</small>{" "}
+          <button type="button" onClick={() => set({ arrivalMode: "auto", arrivalDate: insertionDate })}>仮設定に戻す</button>
+        </>}
+      </div>
       <label className={styles.wide}>到着時間帯
         <select value={arrivalWindow} onChange={(event) => {
           const value = event.target.value as NonNullable<InsertionShipping["arrivalWindow"]>;
@@ -89,7 +97,7 @@ export function ShippingSummary({ insertion, markShipped }: {
       : deadline <= shiftShippingDate(today, 3) ? "期限間近・未発送" : "未発送";
   const level = !shippedDate && !closed && deadline && (deadline < today ? "overdue" : deadline <= shiftShippingDate(today, 3) ? "soon" : undefined);
   return <div className={styles.shippingSummary} data-level={level || undefined}>
-    {arrival && <small>必着日 {arrival}</small>}
+    {arrival && <small>必着日 {arrival}{shipping?.arrivalMode === "auto" ? "（仮設定）" : ""}</small>}
     <small>発送期限 {deadline || "未設定"}</small>
     {!deadline && !shippedDate && !closed && <small>{NO_SHIPPING_ALERT}</small>}
     <strong>{status}</strong>
@@ -146,7 +154,8 @@ export function ShippingSettingsPanel({ projectId }: { projectId: string }) {
       <fieldset disabled={busy}>
         <legend>通知と折込担当者</legend>
         <label className={styles.toggle}><input type="checkbox" checked={settings.enabled} onChange={(event) => setSettings({ ...settings, enabled: event.target.checked })} /> この公演の通知を有効にする</label>
-        <p>発送期限の3日前・前日・当日・翌日の午前9時（日本時間）に、指定したLINE連携済みの担当者へ通知します。</p>
+        <p>指定したLINE連携済みの担当者へ通知します。時刻は日本時間です。</p>
+        <p>通常は、発送期限の3日前・前日・当日・翌日の午前9時です。週間予定・直前リマインドの運用開始後は、選択した制作担当者へ日曜の週間予定と3日前・前日のリマインドを午後8時に送ります。郵送の当日・翌日は午前9時です。</p>
         <div className={styles.recipientList}>{settings.members.map(({ uid, name, lineStatus }) => <label key={uid} className={styles.toggle}>
           <input type="checkbox" checked={settings.recipientUids.includes(uid)} onChange={(event) => setSettings({ ...settings,
             recipientUids: event.target.checked ? [...settings.recipientUids, uid] : settings.recipientUids.filter((id) => id !== uid),

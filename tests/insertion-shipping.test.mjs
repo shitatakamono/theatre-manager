@@ -24,7 +24,7 @@ test("shipping deadline uses calendar days across month, year and leap day", () 
   assert.throws(() => validateInsertionShipping({ ...shipping, bufferDays: 1.5 }));
 });
 
-test("legacy notes survive edits and shipped status can be removed independently of insertion status", () => {
+test("legacy notes survive edits and marking postal insertion shipped also completes it", () => {
   const base = { ...EMPTY_EXTERNAL_PERFORMANCE_INPUT, organizationName: "団体", performanceName: "公演" };
   const insertion = { ...EMPTY_INSERTION_INPUT, method: "postal", postalArrivalText: "12月ごろ・午前", status: "confirmed" };
   assert.equal(buildExternalPerformanceValues({ ...base, insertion }).insertion.shipping, undefined);
@@ -32,7 +32,7 @@ test("legacy notes survive edits and shipped status can be removed independently
     const saved = buildExternalPerformanceValues({ ...base, insertion: { ...insertion, shipping: { ...shipping, shippedDate } } }).insertion;
     assert.equal(saved.shipping.shippedDate, shippedDate);
     assert.equal(saved.postalArrivalText, insertion.postalArrivalText);
-    assert.equal(saved.status, "confirmed");
+    assert.equal(saved.status, shippedDate ? "completed" : "confirmed");
   }
 });
 

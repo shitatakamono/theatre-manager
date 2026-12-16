@@ -257,6 +257,68 @@ test("failed result persistence keeps the original lease and retry key", async (
   assert.deepEqual(received[0], received[1]);
 });
 
+async function productionFixture() {
+  await db.doc("projects/a").update({ staff: [{ id: "production-staff", role: "制作", members: [{ personId: "p1", name: "制作A" }] }] });
+  await db.doc("projects/a/people/p1").set({ displayName: "制作A", active: true, linkedUserUid: "linked" });
+  await linkRecipient("editor", `U${"e".repeat(32)}`);
+  await settings.update({ recipientUids: [...recipients, "editor"], changedAt: Timestamp.fromDate(new Date("2026-12-25T09:00:00+09:00")) });
+}
+const activeFrom = "2026-12-26T00:00:00+09:00";
+const scheduled = (send, now = "2026-12-27T20:00:00+09:00", { slot = "plans", planningActiveFrom = activeFrom } = {}) =>
+  runInsertionShippingAlerts({ db, send, now: new Date(now), appUrl: "https://example.test", slot, planningActiveFrom });
+
+test("Sunday 20:00 bundles weekly plus reminders only for current configured production and deduplicates concurrent runs", async () => {
+  await productionFixture();
+  await record("postal", "2027-01-03");
+  await performance("carry").set({ organizationName: "持込先", performanceName: "公演", insertion: {
+    method: "with_work", insertionDate: "2026-12-28", workers: "田中、西村", status: "confirmed",
+  } });
+  const received = [];
+  const send = async (payload) => { received.push(payload); };
+  assert.equal(await scheduled(send, "2026-12-27T19:59:59+09:00"), null);
+  assert.equal(await scheduled(send, undefined, { planningActiveFrom: "" }), null);
+  await Promise.all([scheduled(send), scheduled(send)]);
+  assert.equal(received.length, 1);
+  assert.equal(received[0].lineUserId, line);
+  assert.match(received[0].text, /直前リマインドも含みます[\s\S]*対象：2件[\s\S]*田中、西村[\s\S]*発送期限（郵送）・3日後/);
+  assert.equal((await scheduled(send, "2026-12-28T20:00:00+09:00")).acceptedCount, 0);
+  assert.equal(received.length, 1);
+});
+
+test("evening retries reuse the request and stop if the carry-in is completed before retry", async () => {
+  await productionFixture();
+  await performance("carry").set({ organizationName: "持込先", performanceName: "公演", insertion: {
+    method: "without_work", insertionDate: "2026-12-30", status: "confirmed",
+  } });
+  const received = [];
+  const rejection = rejectingSender(500, received);
+  await scheduled(rejection);
+  await scheduled(rejection, "2026-12-27T20:10:00+09:00");
+  assert.deepEqual(received[0], received[1]);
+  await performance("carry").update({ "insertion.status": "completed" });
+  const last = await scheduled(async (payload) => { received.push(payload); }, "2026-12-27T20:20:00+09:00");
+  assert.equal(last.cancelledCount, 1);
+  assert.equal(received.length, 2);
+});
+
+test("cutover keeps morning due and overdue but avoids advance and same-day duplicates", async () => {
+  await productionFixture();
+  await Promise.all([record("due", "2026-12-31"), record("overdue", "2026-12-30"), record("advance", "2027-01-03")]);
+  const received = [];
+  const send = async (payload) => { received.push(payload); };
+  await scheduled(send, "2026-12-27T09:00:00+09:00", { slot: "morning" });
+  assert.equal(received.length, 2);
+  for (const payload of received) {
+    assert.match(payload.text, /期限超過[\s\S]*overdue[\s\S]*本日発送期限[\s\S]*due/);
+    assert.doesNotMatch(payload.text, /advance/);
+  }
+  await performance("overdue").update({ organizationName: "moved-to-today", "insertion.shipping.overrideDate": "2026-12-27" });
+  await scheduled(send);
+  assert.equal(received.length, 3);
+  assert.match(received[2].text, /moved-to-today[\s\S]*advance/);
+  assert.doesNotMatch(received[2].text, /\/due|\ndue／/);
+});
+
 test("retry cutoff is recorded for expired windows and exhausted attempts", async () => {
   await record("test");
   const received = [];

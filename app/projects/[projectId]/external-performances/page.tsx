@@ -11,7 +11,7 @@ import {
   EMPTY_EXTERNAL_PERFORMANCE_INPUT, EMPTY_INSERTION_INPUT,
   INSERTION_METHOD_OPTIONS, INSERTION_STATUS_OPTIONS,
   externalPerformanceToInput, groupExternalPerformances,
-  getInsertionDateTimeLabel, getInsertionStatusLabel, getInsertionSummary,
+  getInsertionDateTimeLabel, getInsertionStatusLabel, getInsertionSummary, insertionWorkersMissing,
   type ExternalPerformance, type ExternalPerformanceFilter, type ExternalPerformanceInput,
   type InsertionMethod, type InsertionStatus,
 } from "@/lib/external-performances";
@@ -39,6 +39,17 @@ function PerformanceIdentity({ item, ended, card = false }: { item: ExternalPerf
     {card ? <><small>{item.organizationName}</small><h2>{item.performanceName}</h2></>
       : <><strong>{item.organizationName}</strong><span>{item.performanceName}</span></>}
     {ended && <span className={styles.endedLabel}>公演終了</span>}
+  </div>;
+}
+
+function CarryInDetails({ insertion }: { insertion: ExternalPerformance["insertion"] }) {
+  if (!insertion || insertion.method === "postal") return null;
+  const date = getInsertionDate(insertion);
+  const overdue = date && date < getTokyoDateString() && !["completed", "cancelled"].includes(insertion.status);
+  return <div className={styles.shippingSummary} data-level={overdue ? "overdue" : undefined}>
+    {insertion.method === "with_work" && insertion.workers?.trim() && <small>作業者 {insertion.workers}</small>}
+    {insertionWorkersMissing(insertion) && <small>⚠ 作業者未設定</small>}
+    {overdue && <strong>折込日超過・未完了</strong>}
   </div>;
 }
 
@@ -70,6 +81,7 @@ function PerformanceList({ records, ended = false, canEdit, openEdit, openShippi
           <td>{getInsertionDateTimeLabel(item.insertion)}</td>
           <td>
             <span className={styles.status} data-status={item.insertion?.status ?? "none"}>{getInsertionStatusLabel(item.insertion)}</span>
+            <CarryInDetails insertion={item.insertion} />
             <ShippingSummary insertion={item.insertion} markShipped={canEdit ? () => openShipping(item) : undefined} />
           </td>
           <td className={styles.performanceDates}>{dateRange(item)}</td>
@@ -86,6 +98,7 @@ function PerformanceList({ records, ended = false, canEdit, openEdit, openShippi
         <div><dt>折込</dt><dd>{getInsertionSummary(item.insertion)}</dd></div>
         <div><dt>日時</dt><dd>{getInsertionDateTimeLabel(item.insertion)}</dd></div>
         <div><dt>会場</dt><dd>{item.venue || "―"}</dd></div>
+        {item.insertion?.method !== "postal" && item.insertion && <div><dt>持ち込み</dt><dd><CarryInDetails insertion={item.insertion} /></dd></div>}
         {item.insertion?.method === "postal" && <div><dt>郵送</dt><dd><ShippingSummary insertion={item.insertion} markShipped={canEdit ? () => openShipping(item) : undefined} /></dd></div>}
         <div className={styles.performanceDates}><dt>公演日</dt><dd>{dateRange(item)}</dd></div>
       </dl>
@@ -251,6 +264,11 @@ export default function ExternalPerformancesPage({ params }: Props) {
               <input maxLength={200} placeholder="例：18時頃、開演前まで" value={draft.insertion.dateTimeText}
                 onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, dateTimeText: event.target.value } })} />
             </label>
+            {draft.insertion.method === "with_work" && <label className={styles.wide}><span>作業者</span>
+              <input type="text" maxLength={200} placeholder="例：田中、西村、鳥海" value={draft.insertion.workers ?? ""}
+                onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, workers: event.target.value } })} />
+              {insertionWorkersMissing(draft.insertion) && <small>⚠ 作業者未設定</small>}
+            </label>}
             {draft.insertion.method === "postal" && <>
               <label className={styles.wide}><span>郵送先住所</span><input maxLength={500} value={draft.insertion.postalAddress}
                 onChange={(event) => setDraft({ ...draft, insertion: { ...draft.insertion!, postalAddress: event.target.value } })} /></label>
